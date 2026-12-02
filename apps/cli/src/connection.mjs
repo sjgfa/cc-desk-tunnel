@@ -41,7 +41,8 @@ export function proxyFor(url, env = process.env) {
 // it; `lost` tells a fault on the way from an end asked for.
 export class Service extends EventEmitter {
   // Without `tunnel` the connection opens no execution channel: commands reach this computer by another of its
-  // connections, `ccdt online`'s, or this one is for no session at all.
+  // connections, `ccdt online`'s, or this one is for no session at all. `forwards`, where given, are the user's
+  // forwards the channel offers (see forward-rules.mjs).
   static async connect({
     url,
     fingerprint,
@@ -49,6 +50,8 @@ export class Service extends EventEmitter {
     deviceId,
     waits,
     tunnel = true,
+    forwards,
+    mcp,
     log = () => {},
   }) {
     const service = new Service();
@@ -59,6 +62,8 @@ export class Service extends EventEmitter {
         ...components(),
         environment: {},
         log,
+        ...(forwards ? { forwards } : {}),
+        ...(mcp ? { mcp } : {}),
         resolveProxy: async (target) => proxyFor(target),
       },
       () => service.end(true),
@@ -76,20 +81,33 @@ export class Service extends EventEmitter {
     this.ended = false;
     this.closed = new Promise((resolve) => (this.resolveClosed = resolve));
   }
+  // `token` may still be on its way (a promise): the connection is made meanwhile, and signed in once it is there.
   open(token, deviceId) {
     this.deviceId = deviceId;
     const socket = (this.socket = new WebSocket(this.bridge.url));
+    const signed = Promise.resolve(token);
+    // A token that cannot be read is told when the connection is open, or not at all where it never opens.
+    signed.catch(() => {});
     return new Promise((resolve, reject) => {
       socket.once('open', () => {
-        socket.send(
-          JSON.stringify({
-            type: 'auth',
-            protocolVersion: PROTOCOL_VERSION,
-            token,
-            deviceName: hostname(),
-          }),
+        signed.then(
+          (value) => {
+            if (socket.readyState !== WebSocket.OPEN) return;
+            socket.send(
+              JSON.stringify({
+                type: 'auth',
+                protocolVersion: PROTOCOL_VERSION,
+                token: value,
+                deviceName: hostname(),
+              }),
+            );
+            socket.send(JSON.stringify({ type: 'device', id: deviceId }));
+          },
+          (error) => {
+            reject(error);
+            socket.close();
+          },
         );
-        socket.send(JSON.stringify({ type: 'device', id: deviceId }));
       });
       socket.on('message', (raw) => {
         let message;

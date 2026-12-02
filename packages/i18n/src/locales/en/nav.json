@@ -80,10 +80,12 @@
     "question": "Claude has a question for you",
     "approval": "Waiting for approval",
     "taskFailed": "Task failed",
+    "mcpFailed": "MCP “{{name}}” failed",
     "failedBody": "{{title}}: {{error}}",
     "disconnected": "Connection lost",
     "scheduleNotSent": "Scheduled task not sent",
-    "scheduleOutcome": "{{name}}: {{text}}"
+    "scheduleOutcome": "{{name}}: {{text}}",
+    "mute": "Mute this session"
   },
   "bar": {
     "account": "Account · {{name}}",
@@ -107,7 +109,8 @@
     "homepage": "Project homepage",
     "signedOut": "Not signed in",
     "accountUnnamed": "Account",
-    "simulation": "Offline simulation"
+    "simulation": "Offline simulation",
+    "mute": "Mute this session"
   },
   "sessionActionsOf": "Session actions · {{title}}",
   "quota": {
@@ -116,5 +119,14 @@
   },
   "title": {
     "usage": "Plan usage"
-  }
+  },
+  "mute": "Mute",
+  "unmute": "Unmute",
+  "muted": "Muted",
+  "deviceActions": "Computer actions · {{name}}",
+  "quietThisDevice": "Don’t notify here",
+  "unquietThisDevice": "Notify here again",
+  "deviceQuiet": "Not notifying for “{{name}}” here; click to resume",
+  "quietDevice": "Don’t notify for “{{name}}” here",
+  "unquietDevice": "Notify for “{{name}}” here"
 }

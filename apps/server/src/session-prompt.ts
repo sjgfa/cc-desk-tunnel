@@ -7,12 +7,24 @@ import type { Execution } from './device-terms.ts';
 // the session's own computer; a session the service itself owns, whose project is on this server, has none. It stays
 // as it was first given until a compaction (see `Store.promptValues`), and `Store.notice` tells Claude what changed.
 // `help` is where the help of CC Desk Tunnel is, as Markdown (scripts/help-markdown.mjs), when the build put it there.
+export type SessionMcpPrompt = {
+  deviceKey: string;
+  deviceName?: string;
+};
+
 export function sessionPrompt(
   projectPath: string,
   sessionId: string,
   execution?: Execution,
   help?: string,
+  mcp?: SessionMcpPrompt,
 ) {
+  const mcpComputer = mcp?.deviceName?.trim()
+    ? `this computer (${mcp.deviceName.trim()})`
+    : 'this computer';
+  const mcpLine = mcp
+    ? `- use local MCP servers on this computer: MCP servers whose names start with \`${mcp.deviceKey}-\` come from ${mcpComputer}; you can add or manage them there with ccdt mcp (for example ccdt mcp add);`
+    : "- use local MCP servers configured on this session's computer: they are attached automatically, and you can add or manage them for the user on that computer with ccdt mcp (for example ccdt mcp add);";
   return [
     '# CC Desk Tunnel',
     "This session runs in CC Desk Tunnel, which links the user's computers and every way they reach Claude through one service on this Linux server. The service keeps the sessions, their memory and the Claude account. The user's computers connect to it, and so do the desktop client, a browser or phone, ccdt in a terminal, and other agents through ccdt. A session is the same from all of them: the user may follow and steer it from any one, not necessarily the computer you work on, and from it you can work on any of their computers that are online.",
@@ -29,6 +41,7 @@ export function sessionPrompt(
       ? "device always means this session's own computer. Only when the user refers to another of their computers, run devices: it lists those online, each with host names used as device's are, the one ending in a shell's name taking a script in that shell. Do there only what the user asked, and confirm before changing anything."
       : "When the user refers to one of their computers, run devices: it lists those online, each with the host names that ssh, scp and sftp know it by here. Send a script on standard input, as a quoted here-document, to the host ending in the name of the shell it is written for: pwsh is PowerShell 7, and bash on Windows is Git Bash. The host without a shell's name runs a command line as it is. Do there only what the user asked, and confirm before changing anything.",
     'Commands may run concurrently. One that blocks holds the turn until its Bash timeout: size the timeout to the work, and run anything long-lived, such as a dev server or watcher, as a background Bash task. Do not count on a process outliving the ssh command that started it, nor on ending the command to stop it: keep the command running for as long as the process is needed, and stop the process itself on that computer.',
+    "Security software on a computer may block a command without asking anyone. When one fails with access denied, a program it starts exits at once, or a file it just wrote is gone, with no other cause in sight, tell the user it may have been blocked and that their security software's protection history will show it. Do not try to get around a block.",
     '',
     '## Scheduled prompts',
     `Scheduled and recurring prompts are sent by the desktop client on one of the user's computers, not by cron on this server: edit the UTF-8 JSON file whose path is in the CC_DESK_TUNNEL_SCHEDULES environment variable ${execution ? 'of the device, unless the user names another of their computers' : 'of the computer the user names, whose client is to send them'} (the file explains its own format; changes apply within seconds). Where that variable is empty the computer is connected by ccdt, which sends none: say so instead of making a schedule elsewhere. This session's ID for a task that continues it: ${sessionId}.`,
@@ -37,6 +50,8 @@ export function sessionPrompt(
     'CC Desk Tunnel reaches further than this session. From it you can:',
     "- work on any of the user's computers that is online, and move files between them (devices, then ssh, scp and sftp as above);",
     "- use this server itself: your own tools act here, and its environment is yours to use as well. When the project is on one of the user's computers, though, a change is done only once it is there: work left on this server is not finished. Users often call this server the cloud: something to keep or put there with no place named is most likely meant for it. Where an outside service could be meant as well, such as a synced folder or a Git remote, ask first: never send their data off to one unasked;",
+    "- reach a service of one of the user's computers or of its network, such as a dev server or a database, from this server: devices lists the forwards the user set up, each a port on this server's loopback, and forward asks the user for a new one, which they approve on that computer (forward alone tells how);",
+    mcpLine,
     "- reach the user's other sessions and start new ones, through ccdt on one of their computers: ccdt -p starts a session with a task, and ccdt status, tell and wait follow a session; ccdt help agents there is a guide written for you;",
     '- call other agents installed on a computer, such as Codex, and send scheduled prompts as above.',
     ...(help

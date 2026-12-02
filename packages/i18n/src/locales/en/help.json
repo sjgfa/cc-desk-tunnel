@@ -158,6 +158,30 @@
     "folders": {
       "work": "Working folder",
       "records": "Memory and transcripts"
+    },
+    "notify": {
+      "waiting": "Session A · approval waiting",
+      "here": "System notification",
+      "phone": "Pushed to phone",
+      "muted": "Session B · muted",
+      "nothing": "Nothing",
+      "deviceQuietTo": "List only · phone still on",
+      "viewed": "Session you’re looking at",
+      "seen": "Not again"
+    },
+    "forward": {
+      "server": "Server",
+      "program": "Programs on the server, Claude among them",
+      "channel": "Encrypted channel",
+      "reaches": "An address this computer reaches",
+      "session": "Debug the sign-up page"
+    },
+    "mcp": {
+      "server": "Server",
+      "session": "Session on this computer",
+      "auto": "Attaches this computer’s MCPs automatically",
+      "channel": "Encrypted channel",
+      "hosted": "Hosted by the client; no port forward needed"
     }
   },
   "articles": {
@@ -302,6 +326,7 @@
       "blocks": {
         "list1": [
           "**Auto approval most of the time** (the default): Claude Code weighs the risk itself and asks you only when it needs to.",
+          "**Auto approval knows where the project is**: the project folder on the session’s computer goes by the rules of a local project, so editing, building, testing and committing go ahead; changes outside it go ahead only when you asked for them — a word in your message is enough. It judges each command; it doesn’t isolate anything.",
           "**Auto approval when nobody is watching**: the other modes stop at an approval and wait for someone. Auto approval asks now and then too; with [“Deny instead of asking”](#unattended#deny) it never stops.",
           "**Switching**: click the bottom left of the input box, or press [[cycleMode]] to go through the modes.",
           "**When it asks you**, an approval card appears in the conversation, saying what it wants to do and on which computer. You can approve from your phone or a browser too."
@@ -309,12 +334,17 @@
         "approval": "The approval card: allow it once, or deny it and say why.",
         "note1": {
           "title": "A “Claude Code safety check” asks in every mode",
-          "text": "Some actions always need your confirmation by Claude Code’s own safety checks, in Auto approval and Bypass permissions too. Such cards say “Claude Code safety check”."
+          "text": "Some actions always need your confirmation by Claude Code’s own safety checks, in Auto approval and Bypass permissions too, such as deleting a whole drive or a home folder, or the project with `rm`. It doesn’t see the commands it sends to your computers, so the service checks those against the same list. Such cards say “Claude Code safety check”. In Auto approval and Bypass permissions, nobody answering one within 2 minutes denies it: Claude skips that step, carries on and tells you at the end. “Keep waiting” stops the countdown. After 3 in a row go unanswered, the next are denied at once until you send a message."
         },
+        "safety": "Removing the home folder on another computer: marked as a safety check, it can be allowed, denied or kept waiting before the countdown ends.",
         "warn1": {
           "title": "Bypass permissions",
           "text": "Asks about nothing except the safety checks, including deleting files and running any command on your computer. It isn’t offered until you allow it in [General](settings:general); use it only on a test machine or a virtual machine."
         }
+      },
+      "news": {
+        "list1": "Auto approval knows which computer and folder the project is in",
+        "note1": "Dangerous deletions sent to your computers ask you too, and are refused when no one answers in time"
       }
     },
     "files": {
@@ -457,6 +487,132 @@
         ]
       }
     },
+    "forwards": {
+      "title": "Port forwarding",
+      "lead": "Lets programs on the server, Claude among them, reach services on this computer or its network, such as a dev server or a database.",
+      "words": "port forwarding forward tunnel port local service dev server database LAN NAS localhost loopback ccdt forward mcp antivirus security software firewall",
+      "blocks": {
+        "p1": "The server listens on a port of its own loopback; connections go through the existing encrypted channel to this computer, which connects them to the address you gave. Off by default.",
+        "steps1": [
+          {
+            "title": "Open Port forwarding in the settings",
+            "text": "Each service has its own forwards.",
+            "action": "Port forwarding"
+          },
+          {
+            "title": "Add a forward",
+            "text": "Enter the server port (such as 8080) and an address this computer reaches (such as 127.0.0.1:3000)."
+          },
+          {
+            "title": "Turn port forwarding on",
+            "text": "Once the list says Listening it works; a port another program on the server holds is shown as such."
+          }
+        ],
+        "claude": "Requested by Claude",
+        "p2": "When Claude needs a service on this computer, it asks for a forward. The desktop client asks you, and nothing is added unless you allow it; declining, closing the dialog or leaving it for 5 minutes adds nothing.",
+        "prompts1": {
+          "items": [
+            {
+              "text": "My dev server runs on port 3000 here. Forward it to the server and check the home page with curl"
+            }
+          ]
+        },
+        "ccdt": "From a terminal",
+        "code1": {
+          "label": "Add one and turn forwarding on",
+          "text": "ccdt forward add 8080 127.0.0.1:3000 web\nccdt forward on"
+        },
+        "p3": "`ccdt forward` lists the forwards, `remove` removes one, `off` turns forwarding off. Adding and turning on need a person to confirm in the terminal.",
+        "list1": [
+          "**Starts and stops with the client**: the desktop client offers the forwards while it is open, [ccdt online](#always-online) when it is not; with both gone, forwarding stops.",
+          "**The address stays on this computer**: the service knows only the port and the name.",
+          "**Listens only on the server's loopback**: unreachable from outside, but any program on the server can use the port.",
+          "**Security software**: it is the desktop client (or `ccdt`) itself that connects to the target; no other program starts and no port opens on this computer. When security software or a firewall asks, allow it once you have checked the target is one you set; if nothing asked and it still fails, check its block records. On a work computer, ask your IT first."
+        ],
+        "note1": {
+          "title": "Consent is a check, not isolation",
+          "text": "Claude can run commands on this computer anyway. Asking you makes every forward your decision and visible; remove the ones you no longer need."
+        },
+        "mcp": "Use an MCP server on this computer",
+        "p4": "You don’t need port forwarding for MCP servers on this computer—use [MCP on your computer](#mcp) instead (supports stdio, HTTP and SSE, taking effect right away)."
+      }
+    },
+    "mcp": {
+      "title": "MCP on your computer",
+      "lead": "Let Claude on the server use MCP tools on your computer—browsers, design tools, local databases and more; each session automatically gets the MCP servers on its own computer.",
+      "words": "MCP local tools stdio HTTP SSE Playwright browser Figma database ccdt mcp mcp.json port forwarding security software services",
+      "blocks": {
+        "p1": "The desktop client or [ccdt online](#always-online) hosts your configured MCP servers right on the computer and bridges them to Claude on the server over the existing encrypted channel; multiple desktop windows and `ccdt` on the same computer automatically share one set of MCP processes instead of starting duplicates. Both chat sessions and [ccdt](#ccdt) terminals use them without changing the server’s global Claude Code config.",
+        "add": "Add in settings",
+        "steps1": [
+          {
+            "title": "Open MCP in settings",
+            "text": "The desktop client opens “MCP (this computer)”; a browser or phone opens the read-only “Computer MCPs” view.",
+            "action": "Open MCP settings"
+          },
+          {
+            "title": "Add a server",
+            "text": "Choose Command (stdio), URL (HTTP / SSE), or Paste JSON (`{ \"mcpServers\": … }` or a single server). Env vars and headers support `${VAR}` and stay on this computer."
+          },
+          {
+            "title": "Active right away",
+            "text": "It starts as soon as you save and shows Connected with its tool count. Chat sessions already under way pick it up at once, without restarting."
+          }
+        ],
+        "claude": "Ask Claude to add one",
+        "p2": "You can also just tell Claude: it runs `ccdt mcp add` on the session’s computer for you, and changes take effect immediately.",
+        "prompts1": {
+          "items": [
+            {
+              "text": "Add a Playwright MCP on this computer so you can control my local browser"
+            },
+            {
+              "text": "Figma’s MCP is running on port 3845 here (http://127.0.0.1:3845/mcp)—add it for me"
+            }
+          ]
+        },
+        "ccdt": "Manage from a terminal",
+        "code1": {
+          "label": "Command and URL examples",
+          "text": "ccdt mcp add playwright -- npx -y @playwright/mcp@latest\nccdt mcp add -t http figma http://127.0.0.1:3845/mcp\nccdt mcp list"
+        },
+        "p3": "The syntax mirrors `claude mcp`: `add-json` adds from JSON, `enable` / `disable` toggles, `remove` deletes and `get` inspects (with secrets redacted). Headless machines work the same way with [ccdt online](#always-online).",
+        "servers": "With several services",
+        "p4": "A computer keeps one MCP list, and each entry records which services may use it:",
+        "list2": [
+          "**New ones are for the current service only**: one added in a service’s window is for that service; one Claude adds is for the service it runs on.",
+          "**Switches act on the current service**: each switch in settings turns the entry on or off for this window’s service; entries note “All services” or “Also N other services”.",
+          "**Earlier entries are for every service**: turned off on one service, they stay on for the others.",
+          "**In a terminal**: `ccdt mcp add`, `add-json`, `enable` and `disable` act on the current service; add `--all-services` to act on every service."
+        ],
+        "status": "Status and troubleshooting",
+        "list1": [
+          "**Available only while that computer is online**: MCP servers run on the session’s own computer; tools are unavailable while it is offline and recover once it reconnects.",
+          "**Terminal sessions keep the MCP servers they opened with**: one added later reaches a [ccdt](#ccdt) terminal the next time it opens; chat sessions pick it up at once.",
+          "**Check notifications and settings if one fails**: when an MCP on this computer fails to start or drops out, the desktop client notifies you—click it to open settings and see the reason; the chat also posts a short notice.",
+          "**Read-only on browser and phone**: “Computer MCPs” shows each online computer’s status; add or edit servers in that computer’s desktop client, with `ccdt mcp`, or by asking Claude.",
+          "**Security software**: the client and `ccdt` host upstream processes directly and open no listening port on the computer. If antivirus or a firewall blocks an MCP command, check its protection history; on a work computer, ask your IT first."
+        ],
+        "where": "On your computer vs. on the server",
+        "table1": {
+          "head": ["Where", "Best for"],
+          "rows": [
+            [
+              "**On your computer** (here)",
+              "Browser automation, design tools, local apps, intranet services only this computer reaches, or tools needing local secrets."
+            ],
+            [
+              "**On the server** (`claude mcp add`)",
+              "Public APIs, Linux CLI tools, and services background sessions still need while your computer is off."
+            ]
+          ]
+        },
+        "note1": {
+          "title": "How this differs from port forwarding",
+          "text": "Local MCP servers **don’t** need [port forwarding](#forwards) and work even when port forwarding is off—just add them here. Use [port forwarding](#forwards) only when other programs on the server (such as `curl` or a database client) need a TCP port on this computer."
+        }
+      }
+    },
     "always-online": {
       "title": "Keeping a headless machine online",
       "lead": "A NAS, a server, a Raspberry Pi or another machine without a desktop stays online with ccdt online, so Claude can get to it any time.",
@@ -520,9 +676,12 @@
           }
         ],
         "list1": [
-          "The browser runs no commands itself: it works with sessions on computers that are online, or starts plain sessions that run on the server, where Claude can still work on your online computers by name.",
+          "The browser runs no commands itself: it works with sessions on computers that are online, starts sessions in their existing projects, or starts plain sessions that run on the server, where Claude can still work on your online computers by name.",
           "Keep it off while you don’t use it."
         ]
+      },
+      "news": {
+        "list1": "The web can start sessions in a computer’s existing projects"
       }
     },
     "ccdt": {
@@ -1044,7 +1203,7 @@
           },
           {
             "title": "Try",
-            "text": "Click an event it handles to run it once on an example; the result is in the log below."
+            "text": "Under “Events”, click “Try” to run it once on an example; the result is in the log below. Switch off the events you don’t want pushed."
           }
         ],
         "events": "Events plugins can handle",
@@ -1063,7 +1222,7 @@
         },
         "warn1": {
           "title": "Install only plugins you trust",
-          "text": "A plugin can do what the server can: read the server’s credentials and run commands on your computers that are online. Install only ones you wrote, Claude wrote for you, or that come from a source you trust."
+          "text": "A plugin’s commands are limited as Claude is: where the server supports it they can’t read the service token, but they can run commands on your computers that are online. Install only ones you wrote, Claude wrote for you, or that come from a source you trust."
         }
       }
     },
@@ -1124,16 +1283,33 @@
     },
     "background": {
       "title": "Background and notifications",
-      "lead": "Closing the window doesn’t disconnect; you’re told when a task is done or needs you.",
-      "words": "tray background notification disconnect reconnect sleep several servers window",
+      "lead": "Closing the window doesn’t disconnect; you’re told when a task is done or needs you, on your phone too if you like.",
+      "words": "tray background notification disconnect reconnect sleep several servers window push phone mute silence computer quiet",
       "blocks": {
         "list1": [
           "**Closing the window only sends it to the tray**: the connection and tasks go on; right-click the tray icon and choose “Quit” to disconnect. While connected, the computer doesn’t go to sleep on its own.",
-          "**Notifications**: while the window is not in front, you’re told of tasks done or failed, approvals waiting and questions from Claude; each kind can be turned off on its own.",
+          "**Notifications**: while the window is not in front, you’re told of tasks done or failed, approvals waiting and questions from Claude; each kind can be turned off on its own. The session you’re looking at isn’t notified again.",
           "**A dropped network needs nothing from you**: the client reconnects by itself, and tasks go on on the server. A task stops only after the computer has been offline for 5 minutes; when back, click “Continue”.",
           "**Several servers**: one window each, with their own credentials, drafts and scheduled tasks."
         ],
-        "actions1": ["Notification settings"]
+        "actions1": ["Notification settings", "Plugin settings"],
+        "push": "Push to your phone",
+        "p1": "Away from the computer, a [plugin](#plugins) pushes approvals, questions and finished tasks to your phone. Plugins run on the server and are shared by every device; a session you’re looking at on the computer isn’t pushed. What each plugin pushes can be switched off event by event in its settings.",
+        "mute": "Mute",
+        "list2": [
+          "**Mute the session that’s too loud**: click “Mute” in the session menu, the File menu or the notification list. No window notifies of it any more and no plugin pushes it, approvals and questions included.",
+          "**Marked in the sidebar**: a muted session has a crossed-out bell beside its name; “Settings → Notifications” lists them all, each unmuted with one click.",
+          "**From ccdt too**: `ccdt mute <session>` and `ccdt unmute <session>`, for dispatched sessions that shouldn’t disturb anyone."
+        ],
+        "quiet-devices": "Silence a computer here",
+        "list3": [
+          "**Quiet one computer on this client**: right-click its name under “Other computers” in the sidebar, toggle it from its session menu, or switch it off in [Settings → Notifications](settings:notifications). No alert pops up here and the unread count doesn’t rise, while entries stay in the notification list.",
+          "**Unlike session mute**: this preference stays on the current client (shared across this desktop’s windows, separate per browser) and affects only here; other clients and server-side phone push plugins are unaffected. Click the crossed-out bell beside the computer’s name to resume."
+        ]
+      },
+      "news": {
+        "mute": "Mute a session; push approvals and finished work to your phone",
+        "quiet-devices": "Stop one computer’s sessions from alerting or counting as unread here"
       }
     },
     "upgrade": {
@@ -1153,7 +1329,7 @@
           },
           {
             "title": "Then the client",
-            "text": "On Windows it downloads and installs in the client, or from GitHub while the server has no installer ready yet; on macOS and Linux, download and install it again."
+            "text": "On Windows it downloads and installs in the client, or from GitHub while the server has no installer ready yet; on macOS it downloads the same version from GitHub, from the Update menu or the sign-in page, and opens again; on Linux, download and install it again."
           }
         ],
         "list1": [
@@ -1168,7 +1344,8 @@
       "blocks": {
         "list1": [
           "**The service token is full control**: don’t take screenshots of it or paste it into chats and issues. If it leaks, run `sudo cc-desk-tunnel token` on the server to change it.",
-          "**It’s not a sandbox**: Claude can reach everything your user can on that computer, and can connect to your other computers that are online.",
+          "**It’s not a sandbox**: Claude can reach everything your user can on that computer, and can connect to your other computers that are online. Auto approval lets through only work in the project and what you asked for, but it judges each command and can be wrong.",
+          "**The server’s secrets**: where the server’s kernel has Landlock, Claude and the plugins can’t read the service token or change the service’s program, so they can’t pass for your clients.",
           "**Data leaves your computer**: the parts of files it reads and the output of commands go through the server to the model service.",
           "**Browser access**: keep it off while you don’t use it, and use two-step verification while it is on."
         ],
@@ -1178,7 +1355,7 @@
     "troubleshoot": {
       "title": "Can’t connect",
       "lead": "Read the first red line in the sign-in window: that is the reason.",
-      "words": "can’t connect connection failed certificate fingerprint credential token antivirus sshd execution channel proxy log",
+      "words": "can’t connect connection failed certificate fingerprint credential token antivirus sshd execution channel proxy log popup allowlist exclusion",
       "blocks": {
         "table1": {
           "head": ["Message", "What to do"],
@@ -1206,13 +1383,13 @@
             ]
           ]
         },
-        "p1": "To find which part broke: “Open the log folder” in [About and updates](settings:about), and look at `client.log`. For more, see [Common problems and troubleshooting](https://github.com/sun168567/cc-desk-tunnel/blob/main/docs/troubleshooting.md)."
+        "p1": "To find which part broke: “Open the log folder” in [About and updates](settings:about), and look at `client.log`. For more, see [Common problems and troubleshooting](https://github.com/sun168567/cc-desk-tunnel/blob/main/docs/troubleshooting.md) (in Chinese)."
       }
     },
     "faq": {
       "title": "Questions",
       "lead": "The questions that come up most in use.",
-      "words": "question problem why faq",
+      "words": "question problem why faq antivirus security software popup allowlist firewall",
       "blocks": {
         "faq1": [
           {
@@ -1252,6 +1429,13 @@
             ]
           },
           {
+            "q": "Security software pops up or blocks something?",
+            "a": [
+              "Claude’s commands run on this computer through the bundled SSH service, and security software may pop up when they run a script or change the registry; the command waits for your answer. At the computer, decide by the action the popup names; while you are away nobody answers, and the command waits until it times out. Some security software blocks without a popup: the command reports “Access is denied” or a program exits as soon as it starts; Claude tells you when it sees this. If the same kind of action keeps prompting, you can trust `sshd-session.exe` and `pwsh.exe` in your security software, after which commands run through them are no longer checked by behavior protection.",
+              "If a bundled component is quarantined, port forwarding fails or a command is blocked outright, look in your security software's protection history, check the digital signature and allow only that file; do not disable your antivirus. See [Antivirus and SmartScreen](https://github.com/sun168567/cc-desk-tunnel/blob/main/docs/troubleshooting.md#杀毒软件与-smartscreen) (in Chinese)."
+            ]
+          },
+          {
             "q": "How do I get Claude to ask me less?",
             "a": [
               "Use Auto approval; to have it change files directly but still ask before commands, use Accept edits. See [Approval modes](#approval)."
@@ -1278,7 +1462,7 @@
           {
             "q": "Two windows changing things in one folder at once?",
             "a": [
-              "You’re told when sessions of two connections run in the same folder at once; their changes may overwrite each other."
+              "You’re told when sessions of two connections run in the same folder at once; their changes may overwrite each other. You can dismiss the note; it comes back only when yet another session starts running there."
             ]
           }
         ]

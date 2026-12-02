@@ -52,7 +52,10 @@
     "noLink": "官方登录命令在给出授权链接前已结束。",
     "noToken_other": "{{count}} 秒未拿到令牌，请重新生成链接。",
     "noTokenSaid_other": "{{count}} 秒未拿到令牌，请重新生成链接。（官方命令：{{said}}）",
-    "tokenNotSaved": "令牌已生成但无法保存：{{detail}}"
+    "tokenNotSaved": "令牌已生成但无法保存：{{detail}}",
+    "codeNotToken": "这是授权页的代码，不是令牌。请点“生成 setup token”，在第 2 步粘贴它。",
+    "tokenInvalid": "这不是 setup token：令牌以 sk-ant-oat 开头。",
+    "savedTokenMalformed": "保存的 setup token 格式不对，无法使用。请退出登录后重新配置。"
   },
   "terminal": {
     "ended": "终端已结束。",
@@ -124,7 +127,8 @@
     "lostTranscript": "会话记录缺了一部分，之后继续这个会话时 Claude 可能看不到这段对话",
     "lostConfig": "它自己的配置（~/.claude.json）的改动",
     "terminalCommand": "在终端里执行了 {{command}}",
-    "terminalCommandOutput": "在终端里执行了 {{command}}：{{output}}"
+    "terminalCommandOutput": "在终端里执行了 {{command}}：{{output}}",
+    "mcpFailed": "会话所在电脑的 MCP 没连上：{{names, series}}。"
   },
   "update": {
     "untracked": "此服务未启用版本跟踪。",

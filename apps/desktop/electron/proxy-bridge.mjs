@@ -7,10 +7,26 @@ import { connect } from 'node:tls';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { WebSocket, WebSocketServer, createWebSocketStream } from 'ws';
-import { serverMessageSchema, MAX_FRAME_BYTES } from '@cc-desk-tunnel/protocol';
+import {
+  serverMessageSchema,
+  MAX_FRAME_BYTES,
+  TUNNEL_TARGETS,
+  forwardTarget,
+} from '@cc-desk-tunnel/protocol';
+import { parseTarget } from './forward-rules.mjs';
+import { saveMcpClaudeNames } from './mcp-config.mjs';
+import { acquireMcpHub } from './mcp-hub.mjs';
+
+// The user's forwards and local MCP configuration/hub as this computer keeps them, for the main process:
+// in a package the ESM modules are this bundle, so it reaches them through here (see stageDesktop in
+// scripts/package-desktop.mjs).
+export * as forwardRules from './forward-rules.mjs';
+export * as mcpConfig from './mcp-config.mjs';
+export * as mcpHub from './mcp-hub.mjs';
+export { createMcpIpc } from './mcp-ipc.mjs';
 import { startWindowsSsh } from './windows-ssh.mjs';
 import { startPosixSsh } from './posix-ssh.mjs';
-import { openChannels } from './tunnel-channels.mjs';
+import { openCarrier } from './tunnel-carrier.mjs';
 import { httpProxy, openSocket } from './system-proxy.mjs';
 import { channelFailure, controlFailure, passing } from './connect-errors.mjs';
 import { cancelled } from './release-download.mjs';
@@ -24,6 +40,11 @@ export { failureText, followLanguage, say, t } from './words.mjs';
 // The SSH service of a connection. The two are started and closed alike and give the same credentials; what
 // is behind them differs with the system: see each module.
 export const startLocalSsh = process.platform === 'win32' ? startWindowsSsh : startPosixSsh;
+// The SSH service's keys for each service, by its address, kept while the program runs. A connection that breaks is
+// followed by a new one, with an SSH service of its own; new keys there would turn away the commands Claude began
+// in between, which the service held for the computer's return, as ssh read the key it signs in with and the host
+// key it expects when it started. They stay in memory, as they stayed in each connection's folder until it ended.
+const keptKeys = new Map();
 
 export function certificateMatches(observed, trusted) {
   if (typeof trusted !== 'string' || typeof observed !== 'string') return false;
@@ -67,6 +88,9 @@ export async function connectService(address, config, resolveProxy, route) {
   return connect({
     socket,
     servername: isIP(address.hostname) ? undefined : address.hostname,
+    // The name the certificate is checked against, an address too. Without it Node takes the host the socket was
+    // opened to: "localhost" for an address, the proxy's name through a proxy.
+    host: address.hostname,
     ...controlTlsOptions(config),
   });
 }
@@ -119,6 +143,58 @@ export async function openProxyBridge(
   controlTlsOptions(config);
   const waits = connectionWaits(config.waits);
   const log = binaries.log ?? (() => {});
+  // Told `true` once the execution channel is ready, and `false` when the connection ends after that.
+  const carrying = binaries.carrying ?? (() => {});
+  let carried = false;
+  // The forwards this connection offers, by the target a stream names: `binaries.forwards()` gives them, each an
+  // ID, a port on the service's loopback and the address here it reaches, while forwarding is on. A program that
+  // gives none (a command of ccdt) offers nothing. Offered once the channel is ready, and again by `offerForwards`.
+  let reachable = new Map();
+  function offerForwards() {
+    if (!binaries.forwards || !carried || pair?.remote.readyState !== WebSocket.OPEN) return;
+    const forwards = binaries.forwards();
+    reachable = new Map(
+      forwards.flatMap((forward) => {
+        const target = parseTarget(forward.target);
+        return target ? [[forwardTarget(forward.id), target]] : [];
+      }),
+    );
+    pair.remote.send(
+      JSON.stringify({
+        type: 'forward.offer',
+        forwards: forwards
+          .filter((forward) => reachable.has(forwardTarget(forward.id)))
+          .map(({ id, port }) => ({ id, port })),
+      }),
+    );
+  }
+  // Local MCP hub used while this connection carries the execution channel. Resident programs (the desktop
+  // main process and `ccdt online`) own the hub lifecycle and pass `{ hub }` or `{ getHub }` so bridge
+  // reconnects borrow the same hub without restarting stateful upstreams; short-lived `ccdt` commands pass
+  // `{ base, eager: false }` so this bridge leases and releases it on its own. Only wire-safe summaries from
+  // `getOffer()` leave the device — never `getStatuses()`.
+  let mcpLease;
+  let mcpHub;
+  let unsubMcp;
+  let mcpOfferTimer;
+  let lastMcpOffer;
+  let ownDeviceId = null;
+  function offerMcps() {
+    if (!mcpHub || !carried || pair?.remote.readyState !== WebSocket.OPEN) return;
+    const payload = JSON.stringify({
+      type: 'mcp.offer',
+      servers: mcpHub.getOffer(address.href),
+    });
+    if (payload === lastMcpOffer) return;
+    lastMcpOffer = payload;
+    pair.remote.send(payload);
+  }
+  function scheduleMcpOffer() {
+    if (!carried || closed) return;
+    clearTimeout(mcpOfferTimer);
+    mcpOfferTimer = setTimeout(offerMcps, binaries.mcpOfferDebounceMs ?? 200);
+    mcpOfferTimer.unref?.();
+  }
   const heartbeatMs = binaries.heartbeatMs ?? 15000;
   const nonce = randomBytes(32).toString('hex');
   const server = createServer();
@@ -194,8 +270,8 @@ export async function openProxyBridge(
         ),
       waits.ready,
     );
-    // One more connection to the service, for one SSH connection. It is checked like the control connection
-    // before anything is sent on it.
+    // One more connection to the service, for the carrier of the execution channel or for the file panel. It is
+    // checked like the control connection before anything is sent on it.
     function dialChannel() {
       return new Promise((resolve, reject) => {
         const channel = new WebSocket(address, {
@@ -273,7 +349,8 @@ export async function openProxyBridge(
     local.on('message', (raw) => {
       try {
         const message = JSON.parse(raw.toString('utf8'));
-        if (message.type?.startsWith('tunnel.')) throw new Error('Renderer tunnel message');
+        if (message.type?.startsWith('tunnel.') || message.type?.startsWith('mcp.'))
+          throw new Error('Renderer tunnel message');
         if (message.type === 'leave') {
           leaving = true;
           return;
@@ -284,9 +361,13 @@ export async function openProxyBridge(
           token = String(message.token);
         }
         // The system this computer runs is said here, not by the page. Windows is what none means.
+        // So is whether it puts the forwards Claude requests to its user: the desktop client's window does.
         if (message.type === 'device') {
+          if (typeof message.id === 'string' && message.id) ownDeviceId = message.id;
           delete message.platform;
+          delete message.forwardConsent;
           if (process.platform !== 'win32') message.platform = process.platform;
+          if (binaries.forwardConsent) message.forwardConsent = true;
         }
         if (verified && remote.readyState === WebSocket.OPEN) remote.send(JSON.stringify(message));
         else queue.push(JSON.stringify(message));
@@ -305,6 +386,21 @@ export async function openProxyBridge(
       }
       if (message.type === 'web.settings.state')
         webUrl = message.values.enabled ? (message.values.url ?? null) : null;
+      if (message.type === 'devices' && ownDeviceId) {
+        const self = message.devices.find((item) => item.id === ownDeviceId);
+        const mcpBase = binaries.mcp?.base ?? mcpHub?.base;
+        if (self && mcpBase && (self.ready || (self.mcps?.length ?? 0) > 0)) {
+          const names = {};
+          for (const entry of self.mcps ?? []) {
+            if (typeof entry.ccName === 'string' && entry.ccName) names[entry.name] = entry.ccName;
+          }
+          try {
+            saveMcpClaudeNames(mcpBase, address.href, names);
+          } catch {
+            /* Best-effort cache for `ccdt mcp get`. */
+          }
+        }
+      }
       // A service of another version refuses the connection but may still offer the installer for its own.
       if (message.type === 'connection.error' && message.client) release = message.client;
       if (message.type === 'connection.error')
@@ -317,24 +413,56 @@ export async function openProxyBridge(
         offerReceived = true;
         current.offer = { connectionId: message.connectionId, secret: message.secret };
         current.dial = dialChannel;
-        current.preparing = startLocalSsh(
+        const startSsh = binaries.startSsh ?? startLocalSsh;
+        current.preparing = startSsh(
           message.connectionId,
-          binaries,
+          // A command the service runs here knows which service it is, as `ccdt mcp` does to open what it adds to it.
+          {
+            ...binaries,
+            environment: { ...binaries.environment, CC_DESK_TUNNEL_SERVICE: address.href },
+          },
           current.controller.signal,
           fail,
           waits.ssh,
+          keptKeys.get(address.href),
         )
           .then((ssh) => {
             current.ssh = ssh;
+            if (ssh.keys) keptKeys.set(address.href, ssh.keys);
             if (closed || remote.readyState !== WebSocket.OPEN) return;
-            current.channels = openChannels(message, ssh.port, dialChannel, fail);
+            if (binaries.mcp && !mcpHub) {
+              if (binaries.mcp.hub) {
+                mcpHub = binaries.mcp.hub;
+              } else if (typeof binaries.mcp.getHub === 'function') {
+                mcpHub = binaries.mcp.getHub();
+              } else if (binaries.mcp.base) {
+                mcpLease = acquireMcpHub(binaries.mcp.base, {
+                  eager: binaries.mcp.eager !== false,
+                  log,
+                  ...(binaries.mcp.options ?? {}),
+                });
+                mcpHub = mcpLease.hub;
+              }
+              if (mcpHub) unsubMcp = mcpHub.subscribe(() => scheduleMcpOffer());
+            }
+            current.channels = openCarrier(
+              message,
+              (authority) => {
+                if (authority === TUNNEL_TARGETS.ssh) return { host: '127.0.0.1', port: ssh.port };
+                // Built-in MCP target is independent of user port-forwarding rules and its on/off toggle.
+                if (authority === TUNNEL_TARGETS.mcp) {
+                  return mcpHub?.hasEnabled(address.href)
+                    ? { accept: (stream) => mcpHub.accept(stream, { service: address.href }) }
+                    : undefined;
+                }
+                return reachable.get(authority);
+              },
+              dialChannel,
+              fail,
+            );
             remote.send(JSON.stringify(ssh.credentials));
           })
           .catch((error) => fail(error.phrase ?? error.message));
-      } else if (message.type === 'tunnel.open') {
-        // Only ever follows the credentials, which are sent once the channels can be opened.
-        if (message.connectionId === nativeReady?.connectionId)
-          current.channels?.open(message.channelId);
       } else if (
         message.type === 'ready' &&
         message.adapter === 'claude-code' &&
@@ -352,6 +480,10 @@ export async function openProxyBridge(
           `Connected as ${message.connectionId.slice(0, 8)} to service ${nativeReady.version ?? 'of unknown version'}; commands can run.`,
         );
         if (local.readyState === WebSocket.OPEN) local.send(JSON.stringify(nativeReady));
+        carried = true;
+        carrying(true);
+        offerForwards();
+        offerMcps();
       } else if (local.readyState === WebSocket.OPEN) {
         if (message.type === 'ready') clearTimeout(timer);
         local.send(raw.toString('utf8'));
@@ -397,9 +529,17 @@ export async function openProxyBridge(
         });
       remote?.terminate();
       await pair?.preparing;
+      clearTimeout(mcpOfferTimer);
+      unsubMcp?.();
+      unsubMcp = undefined;
+      mcpHub = undefined;
+      if (carried) carrying((carried = false));
       pair?.channels?.close();
       for (const channel of pair?.files ?? []) channel.terminate();
       await pair?.ssh?.close();
+      const lease = mcpLease;
+      mcpLease = undefined;
+      await lease?.release();
       // What the window was last sent, such as why the connection was given up, reaches it before the end: cut
       // at once, it would be lost with the rest of the socket's buffer.
       const local = pair?.local;
@@ -537,5 +677,9 @@ export async function openProxyBridge(
     webUrl: () => (closed ? null : webUrl),
     // The installer the service last announced, if any.
     release: () => release,
+    // The SSH connections the execution channel's carrier holds now.
+    carried: () => pair?.channels?.size ?? 0,
+    // The user changed the forwards, or turned forwarding on or off: the service is told the new list.
+    offerForwards,
   };
 }

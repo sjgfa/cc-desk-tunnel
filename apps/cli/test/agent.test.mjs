@@ -18,12 +18,14 @@ import {
   approve,
   deny,
   logs,
+  mute,
   next,
   printTask,
   status,
   stop,
   streamer,
   tell,
+  unmute,
   wait,
 } from '../src/tasks.mjs';
 
@@ -78,6 +80,22 @@ async function fixture(t, stepMs = 2) {
   }
   return { connect, run, send, server };
 }
+
+// The token is read from the system's store while the connection is made: given as a promise, it signs in once it
+// comes; one that cannot be read ends the connection with why.
+test('a connection signs in with a token that comes later, and fails with one that cannot be read', async (t) => {
+  const { connect } = await fixture(t);
+  await connect();
+  const { url } = (await connect()).bridge;
+  const later = new Service();
+  later.bridge = { url, close: async () => {} };
+  await later.open(new Promise((resolve) => setTimeout(() => resolve(token), 200)), randomUUID());
+  assert.ok(later.connectionId);
+  later.end(false);
+  const unread = new Service();
+  unread.bridge = { url, close: async () => {} };
+  await assert.rejects(unread.open(Promise.reject(new Error('读不到')), randomUUID()), /读不到/);
+});
 
 test('ccdt -p starts a session of this directory, waits for the turn and prints the reply', async (t) => {
   const f = await fixture(t);
@@ -228,6 +246,15 @@ test('a turn is stopped, a wait gives up at its timeout, and logs tell what happ
   // The simulation replies in two messages after it.
   assert.deepEqual(items[0], { type: 'user', text: '换个方向' });
   assert.equal(items.at(-1).type, 'assistant');
+  // Muted for every window and plugin, and heard again.
+  const muted = f.run();
+  assert.equal(await mute(muted.context, { json: true }, id), EXIT.done);
+  assert.deepEqual(muted.json(), { session_id: id, muted: true });
+  assert.equal(f.server.store.get(id).session.muted, true);
+  const heard = f.run();
+  assert.equal(await unmute(heard.context, {}, id.slice(0, 8)), EXIT.done);
+  assert.match(heard.err[0], /已取消免打扰/);
+  assert.equal(f.server.store.get(id).session.muted, undefined);
 });
 
 test('stream-json says text and reasoning as they arrive, not again when recorded whole', () => {
@@ -272,6 +299,48 @@ test('what is followed begins at the message sent, and ends where the run stops 
   // The run gone with its end not read is a run that ended.
   followed.apply(event(8, { type: 'run.status', status: 'running', connectionId: 'c' }));
   assert.deepEqual(followed.stopped(null), { state: 'completed' });
+});
+
+// A removal's approval with a time limit says how long is left, until someone keeps it waiting.
+test('a timed approval says when it is denied, and no longer once kept waiting', () => {
+  const event = (sequence, payload) => ({ sessionId: 's', runId: 'r', sequence, payload });
+  const followed = new Follow('s');
+  followed.apply(event(1, { type: 'message.user', messageId: 'm', text: '' }));
+  followed.apply(
+    event(2, {
+      type: 'tool.requested',
+      toolId: 't',
+      name: 'Bash',
+      input: JSON.stringify({ command: 'rm -rf ~' }),
+      target: 'Linux',
+    }),
+  );
+  const deadline = new Date(Date.now() + 90_000).toISOString();
+  followed.apply(
+    event(3, {
+      type: 'approval.requested',
+      approvalId: 'a',
+      toolId: 't',
+      reason: 'Dangerous rm operation on critical path: ~',
+      safetyCheck: true,
+      deadline,
+    }),
+  );
+  followed.apply(
+    event(4, {
+      type: 'run.status',
+      status: 'awaiting_approval',
+      connectionId: 'c',
+      waiting: 'approval',
+    }),
+  );
+  const timed = followed.result(followed.stopped({}));
+  assert.equal(timed.approval.deadline, deadline);
+  assert.match(next(timed), /约 (89|90) 秒内没人回答就会自动拒绝/);
+  followed.apply(event(5, { type: 'approval.held', approvalId: 'a' }));
+  const held = followed.result(followed.stopped({}));
+  assert.equal(held.approval.deadline, undefined);
+  assert.doesNotMatch(next(held), /自动拒绝/);
 });
 
 // As on a real service: the message's events come before the answer to it, and one more before the page of history,

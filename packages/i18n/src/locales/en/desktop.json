@@ -35,7 +35,12 @@
     "connectFirst": "Connect to the server first.",
     "othersOpen": "Windows of other connections didn’t quit; quit them first, then upgrade.",
     "title": "Upgrading CC Desk Tunnel",
-    "body": "It opens again once installed."
+    "body": "It opens again once installed.",
+    "macPrepareFailed": "Couldn’t prepare the macOS update ({{reason}}). This version keeps working; try again.",
+    "macInstallLocation": "The app can’t update itself where it is. Move it to an Applications folder you can write to, then try again.",
+    "macUpdateBusy": "Another window of this app is already updating it. Try again later.",
+    "macInvalidBundle": "The downloaded app doesn’t match the expected version, chip or signature, so the update was stopped.",
+    "macRollback": "The update didn’t finish. The reason is below."
   },
   "menu": {
     "undo": "Undo",
@@ -76,6 +81,30 @@
     "notReady": "Not connected to the server yet, or the execution channel isn’t ready.",
     "closed": "The connection has closed.",
     "channelRefused": "The execution channel wasn’t authorized.\nReconnect; if it keeps happening, make sure the address doesn’t point at another deployment."
+  },
+  "forward": {
+    "invalid": "Invalid forward: the server port must be 1024–65535 and the address host:port.",
+    "portUsed": "Server port {{port}} already has a forward.",
+    "tooMany": "At most {{count}} forwards per service."
+  },
+  "mcp": {
+    "invalidName": "Use letters, digits, _ or -, starting with a letter or digit, no __, max {{max}} chars.",
+    "tooMany": "At most {{count}} MCP servers can be configured.",
+    "unsupportedTransport": "Transport {{transport}} isn’t supported (use stdio, http or sse).",
+    "invalidJson": "Invalid JSON.",
+    "noServers": "No valid MCP servers found in the JSON.",
+    "invalidUrl": "Enter a valid http(s) URL.",
+    "commandRequired": "Enter a command.",
+    "invalidHeader": "Invalid header: one “Name: Value” per line.",
+    "invalidEnv": "Invalid env: one KEY=VALUE per line.",
+    "jsonNeedName": "Add a name for a single server, or use { \"mcpServers\": … }.",
+    "invalidConfig": "Invalid MCP configuration; check the fields.",
+    "commandNotFound": "Command not found: {{command}}",
+    "cwdNotFound": "Working directory not found: {{cwd}}",
+    "exitedWithCode": "Process exited during startup (code {{code}})",
+    "exitedEarly": "Process exited during startup",
+    "connectTimeout": "Timed out waiting for MCP initialization",
+    "disconnected": "Disconnected"
   },
   "connect": {
     "lines": "{{what}}\n{{check}}",
@@ -141,7 +170,7 @@
     }
   },
   "channel": {
-    "failed": "The execution channel wasn’t ready within {{seconds}} s.\nThe service token was accepted, but connecting again to the server for the execution channel failed: {{cause}}\nThe execution channel uses the same address as the control connection, one more connection for each SSH connection: make sure no reverse proxy, system proxy or firewall limits concurrent connections to it.",
+    "failed": "The execution channel wasn’t ready within {{seconds}} s.\nThe service token was accepted, but connecting again to the server for the execution channel failed: {{cause}}\nThe execution channel uses the same address as the control connection, on a connection of its own: make sure no reverse proxy, system proxy or firewall limits concurrent connections to it.",
     "noAnswer": "The execution channel wasn’t ready within {{seconds}} s.\nThe service token was accepted and this computer’s SSH service started, but the server’s probe command got no answer. {{slow}}, raise the wait time in Settings → Connection.",
     "slow": "If the computer or network is slow",
     "slowShell": "If the login shell’s startup scripts or the network are slow"
@@ -199,9 +228,11 @@
     "cancelled": "Cancelled.",
     "badVersion": "The version number is invalid.",
     "noManifest": "Can’t read the release details of {{version}} ({{reason}}).\nCheck that this computer can reach github.com, or get the installer from the server instead.",
+    "noManifestMac": "Can’t read the release details of {{version}} ({{reason}}).\nCheck that this computer can reach github.com, or download the package from GitHub releases yourself.",
     "notInManifest": "The release details have no installer for this version.",
     "otherFile": "The installer on the release page isn’t the file the server provides; the upgrade was abandoned.",
     "interrupted": "Downloading the installer from GitHub was interrupted ({{reason}}) after {{received}} / {{size}}.\nCheck the network and try again, or get the installer from the server instead.",
+    "interruptedMac": "Downloading the package from GitHub was interrupted ({{reason}}) after {{received}} / {{size}}.\nCheck the network and try again, or download the package from GitHub releases yourself.",
     "nothing": "the connection sent no data",
     "httpFailed": "Downloading the installer failed ({{status}}).",
     "tooLarge": "The installer is larger than the release details say; the upgrade was abandoned."

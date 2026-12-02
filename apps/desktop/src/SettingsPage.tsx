@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import { platformOf } from '@cc-desk-tunnel/protocol';
 import type { Plugin } from '@cc-desk-tunnel/protocol';
@@ -6,6 +6,7 @@ import { languageChoices, languageNames } from '@cc-desk-tunnel/i18n';
 import {
   ArrowLeft,
   Bell,
+  Blocks,
   Cable,
   FileText,
   Globe,
@@ -21,27 +22,31 @@ import {
   Smartphone,
   SquareTerminal,
   UserRound,
+  Waypoints,
 } from 'lucide-react';
-import { type T, useT } from './i18n.ts';
+import { localeOf, type T, useT } from './i18n.ts';
 import type { ConnectedDevice, ProxyClient } from './client.ts';
 import WebAccessSettings from './WebAccessSettings.tsx';
 import InstallAppSettings from './InstallAppSettings.tsx';
 import type { ConnectionForm } from './LoginPage.tsx';
-import { connectionWaits, setPrefs, themes, usePrefs, waitRange } from './prefs.ts';
+import { connectionWaits, setPrefs, setQuietDevice, themes, usePrefs, waitRange } from './prefs.ts';
+import { knownDevices } from './device.ts';
 import { viewModes } from './transcriptView.ts';
 import type { NotifyKind } from './prefs.ts';
 import { waitFields } from './setting-fields.ts';
 import { inSummary, sampleStats, statFields, summaryText } from './turnStats.ts';
 import { barText, inBar, sampleSession, sessionFields } from './sessionStats.ts';
 import { GithubMark, openProject, project } from './project.tsx';
-import { selfUpdating } from './platform.ts';
+import { selfUpdating, updatePolicy } from './client-update-policy.ts';
 import GlobalInstructions from './GlobalInstructions.tsx';
 import IdleCompactionSettings from './IdleCompactionSettings.tsx';
-import PluginSettings from './PluginSettings.tsx';
+import PluginSettings, { pluginEventName } from './PluginSettings.tsx';
 import SettingsPanel from './SettingsPanel.tsx';
 import { useShared } from './shared.ts';
 import type { Account } from './shared.ts';
 import ShellSettings from './ShellSettings.tsx';
+import ForwardSettings from './ForwardSettings.tsx';
+import McpSettings, { DeviceMcpSettings } from './McpSettings.tsx';
 import ShortcutSettings from './ShortcutSettings.tsx';
 import HelpLink from './HelpLink.tsx';
 import { IconButton, Page, PageHelp, Row, SettingsHeading, Switch } from './ui.tsx';
@@ -51,6 +56,8 @@ export type Section =
   | 'general'
   | 'appearance'
   | 'connection'
+  | 'forwards'
+  | 'mcp'
   | 'notifications'
   | 'shortcuts'
   | 'context'
@@ -70,6 +77,8 @@ export const sections: { id: Section; group: Group; icon: typeof Bell }[] = [
   { id: 'general', group: 'local', icon: Settings },
   { id: 'appearance', group: 'local', icon: Palette },
   { id: 'connection', group: 'local', icon: Cable },
+  { id: 'forwards', group: 'local', icon: Waypoints },
+  { id: 'mcp', group: 'local', icon: Blocks },
   { id: 'notifications', group: 'local', icon: Bell },
   { id: 'shortcuts', group: 'local', icon: Keyboard },
   { id: 'context', group: 'server', icon: Hourglass },
@@ -82,12 +91,18 @@ export const sections: { id: Section; group: Group; icon: typeof Bell }[] = [
   { id: 'install', group: 'other', icon: Smartphone },
   { id: 'about', group: 'other', icon: Info },
 ];
-export const sectionName = (t: T, id: Section) => t(`settings:section.${id}.name`);
+const groupOrder: Record<Group, number> = { local: 0, server: 1, claude: 2, other: 3 };
+export const sectionName = (t: T, id: Section, browser = false) =>
+  browser && id === 'mcp'
+    ? t('settings:section.mcpBrowser.name')
+    : t(`settings:section.${id}.name`);
 const sectionWords = (t: T, id: Section) => t(`settings:section.${id}.words`);
 // The heading of the settings guide (help-content.ts) that tells about a page.
 // The help each settings page's "?" opens: the article on what its settings are for.
 const pageHelp: Partial<Record<Section, string>> = {
   connection: 'execution#waits',
+  forwards: 'forwards',
+  mcp: 'mcp',
   notifications: 'background',
   shortcuts: 'conversation',
   context: 'context',
@@ -705,13 +720,39 @@ function ConnectionSettings({
     </Page>
   );
 }
-function Notices() {
+// The events of a run, which a plugin that handles any of them pushes elsewhere what this page notifies of.
+const sessionEvents = new Set<string>([
+  'ApprovalRequested',
+  'QuestionAsked',
+  'TerminalWaiting',
+  'BackgroundOnly',
+  'RunError',
+  'RunEnded',
+]);
+// What tells the user of their sessions, in three parts that are kept in different places: this computer's
+// notifications, the service's plugins that push elsewhere, and the sessions muted for both. Before a connection
+// only the first.
+function Notices({
+  client,
+  plugins,
+  browser,
+  server,
+  go,
+}: {
+  client: ProxyClient;
+  plugins: Plugin[];
+  browser: boolean;
+  server: boolean;
+  go: (section: Section) => void;
+}) {
   const t = useT();
   const { notify } = usePrefs();
   const set = (values: Partial<typeof notify>) =>
     setPrefs((prefs) => ({ ...prefs, notify: { ...prefs.notify, ...values } }));
   return (
     <Page title={t('settings:notify.heading')} intro={t('settings:notify.intro')}>
+      <h2 className="page-heading">{t('settings:notify.here')}</h2>
+      <p className="muted page-section-note">{localScope(t, browser)}</p>
       <div className="card">
         <Row title={t('settings:notify.enabled')} detail={t('settings:notify.enabledDetail')}>
           <Switch
@@ -746,6 +787,7 @@ function Notices() {
           </Row>
         ))}
       </div>
+      {server && <QuietDevices client={client} browser={browser} disabled={!notify.enabled} />}
       {window.desktop && (
         <button
           type="button"
@@ -763,7 +805,172 @@ function Notices() {
           {t('settings:notify.test')}
         </button>
       )}
+      {server && (
+        <>
+          <PushPlugins client={client} plugins={plugins} go={go} />
+          <MutedSessions client={client} />
+        </>
+      )}
     </Page>
+  );
+}
+function QuietDevices({
+  client,
+  browser,
+  disabled,
+}: {
+  client: ProxyClient;
+  browser: boolean;
+  disabled: boolean;
+}) {
+  const t = useT();
+  const { notify } = usePrefs();
+  const { device, devices, sessions, projects, serverDeviceId } = useSyncExternalStore(
+    client.subscribe,
+    client.getSnapshot,
+  );
+  const list = knownDevices(t, {
+    here: device,
+    devices,
+    sessions,
+    projects,
+    serverDeviceId,
+    browser,
+  });
+  return (
+    <>
+      <SettingsHeading help="background#quiet-devices">
+        {t('settings:notify.devices.heading')}
+      </SettingsHeading>
+      <p className="muted page-section-note">{t('settings:notify.devices.intro')}</p>
+      {list.length === 0 && <p className="muted">{t('settings:notify.devices.none')}</p>}
+      <div className="card" hidden={list.length === 0}>
+        {list.map((entry) => {
+          const title = entry.here
+            ? t('settings:notify.devices.thisComputer', { name: entry.name })
+            : entry.name;
+          const quiet = notify.quietDevices.includes(entry.id);
+          return (
+            <Row
+              key={entry.id}
+              title={title}
+              detail={entry.online ? t('nav:online') : t('nav:offline')}
+            >
+              <Switch
+                label={t('settings:notify.devices.switch', { name: title })}
+                checked={!quiet}
+                disabled={disabled}
+                onChange={(on) => setQuietDevice(entry.id, !on)}
+              />
+            </Row>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+function PushPlugins({
+  client,
+  plugins,
+  go,
+}: {
+  client: ProxyClient;
+  plugins: Plugin[];
+  go: (section: Section) => void;
+}) {
+  const t = useT();
+  const [failure, setFailure] = useState<string | null>(null);
+  const pushing = plugins.filter((plugin) => plugin.events.some((name) => sessionEvents.has(name)));
+  const list = new Intl.ListFormat(localeOf(t), { style: 'narrow', type: 'unit' });
+  async function enable(id: string, enabled: boolean) {
+    setFailure(null);
+    try {
+      await client.request({ type: 'plugin.enable', id, enabled });
+    } catch (error) {
+      setFailure(error instanceof Error ? error.message : t('settings:saveFailed'));
+    }
+  }
+  return (
+    <>
+      <SettingsHeading help="background#push">{t('settings:notify.push.heading')}</SettingsHeading>
+      <p className="muted page-section-note">{t('settings:notify.push.intro')}</p>
+      {failure && (
+        <p className="error-text" role="alert">
+          {failure}
+        </p>
+      )}
+      {pushing.length === 0 && <p className="muted">{t('settings:notify.push.none')}</p>}
+      <div className="card" hidden={pushing.length === 0}>
+        {pushing.map((plugin) => {
+          const on = plugin.events.filter((name) => !plugin.off.includes(name));
+          return (
+            <Row
+              key={plugin.id}
+              title={plugin.title}
+              detail={
+                on.length
+                  ? t('settings:notify.push.events', {
+                      events: list.format(on.map((name) => pluginEventName(t, name))),
+                    })
+                  : t('settings:notify.push.noEvents')
+              }
+            >
+              <Switch
+                label={t('settings:plugins.enable', { title: plugin.title })}
+                checked={plugin.enabled}
+                onChange={(enabled) => void enable(plugin.id, enabled)}
+              />
+            </Row>
+          );
+        })}
+      </div>
+      <button type="button" className="button secondary" onClick={() => go('plugins')}>
+        {t('settings:notify.push.manage')}
+      </button>
+    </>
+  );
+}
+function MutedSessions({ client }: { client: ProxyClient }) {
+  const t = useT();
+  const { sessions } = useSyncExternalStore(client.subscribe, client.getSnapshot);
+  const [failure, setFailure] = useState<string | null>(null);
+  const muted = sessions.filter((session) => session.muted);
+  async function unmute(sessionId: string) {
+    setFailure(null);
+    try {
+      await client.request({ type: 'session.mute', sessionId, muted: false });
+    } catch (error) {
+      setFailure(error instanceof Error ? error.message : t('settings:saveFailed'));
+    }
+  }
+  return (
+    <>
+      <SettingsHeading help="background#mute">{t('settings:notify.muted.heading')}</SettingsHeading>
+      <p className="muted page-section-note">{t('settings:notify.muted.intro')}</p>
+      {failure && (
+        <p className="error-text" role="alert">
+          {failure}
+        </p>
+      )}
+      {muted.length === 0 && <p className="muted">{t('settings:notify.muted.none')}</p>}
+      <div className="card" hidden={muted.length === 0}>
+        {muted.map((session) => (
+          <Row
+            key={session.id}
+            title={session.title}
+            detail={[session.device?.name, session.projectPath].filter(Boolean).join(' · ')}
+          >
+            <button
+              type="button"
+              className="button secondary"
+              onClick={() => void unmute(session.id)}
+            >
+              {t('settings:notify.muted.unmute')}
+            </button>
+          </Row>
+        ))}
+      </div>
+    </>
   );
 }
 
@@ -803,14 +1010,7 @@ function About({
       </div>
       <h2 className="page-heading">{t('settings:about.updates')}</h2>
       <div className="card">
-        <Row
-          title={t('settings:about.sameVersion')}
-          detail={
-            selfUpdating
-              ? t('settings:about.updatesFromService')
-              : t('settings:about.updatesManual')
-          }
-        >
+        <Row title={t('settings:about.sameVersion')} detail={t(updatePolicy.description)}>
           <span className="setting-actions">
             {updates.map((item) => (
               <button
@@ -943,16 +1143,28 @@ export default function SettingsPage({
   const shown = sections
     .map((item) => {
       const usage = browser && item.id === 'account';
+      const browserMcp = browser && item.id === 'mcp';
       return {
         ...item,
-        name: usage ? t('settings:section.usage.name') : sectionName(t, item.id),
-        words: usage ? t('settings:section.usage.words') : sectionWords(t, item.id),
+        group: browserMcp ? ('server' as Group) : item.group,
+        name: usage
+          ? t('settings:section.usage.name')
+          : browserMcp
+            ? t('settings:section.mcpBrowser.name')
+            : sectionName(t, item.id),
+        words: usage
+          ? t('settings:section.usage.words')
+          : browserMcp
+            ? t('settings:section.mcpBrowser.words')
+            : sectionWords(t, item.id),
       };
     })
     .filter(
       (item) =>
         (!back || item.group === 'local') &&
         (item.id !== 'connection' || window.desktop) &&
+        (item.id !== 'forwards' || (!!window.desktop?.forwards && native && !back)) &&
+        (item.id !== 'mcp' || ((!!window.desktop?.mcp || !!browser) && native && !back)) &&
         (item.id !== 'install' ||
           (browser && /Android.*Mobile|iPhone|iPod/i.test(navigator.userAgent))) &&
         (!browser || !['context', 'claude', 'instructions'].includes(item.id)) &&
@@ -961,7 +1173,17 @@ export default function SettingsPage({
         (item.id !== 'shell' || (native && !browser && !!here && platformOf(here) === 'win32')) &&
         (item.id !== 'web' || native || browser) &&
         `${item.name} ${item.words}`.toLowerCase().includes(term),
-    );
+    )
+    .sort((a, b) => {
+      const byGroup = groupOrder[a.group] - groupOrder[b.group];
+      if (byGroup !== 0) return byGroup;
+      // In browser/mobile mode the read-only MCP view lives at the end of the server group.
+      if (browser && a.group === 'server') {
+        if (a.id === 'mcp') return 1;
+        if (b.id === 'mcp') return -1;
+      }
+      return 0;
+    });
   return (
     <>
       <aside className="sidebar">
@@ -1059,8 +1281,22 @@ export default function SettingsPage({
             <Appearance browser={browser} />
           ) : section === 'connection' ? (
             <ConnectionSettings form={form} changeForm={changeForm} />
+          ) : section === 'forwards' ? (
+            <Page title={sectionName(t, 'forwards')} intro={t('settings:forwards.scope')}>
+              <ForwardSettings client={client} url={form.url} />
+            </Page>
+          ) : section === 'mcp' ? (
+            browser ? (
+              <Page title={sectionName(t, 'mcp', true)} intro={t('settings:mcp.readonlyScope')}>
+                <DeviceMcpSettings client={client} />
+              </Page>
+            ) : (
+              <Page title={sectionName(t, 'mcp')} intro={t('settings:mcp.scope')}>
+                <McpSettings client={client} url={form.url} />
+              </Page>
+            )
           ) : section === 'notifications' ? (
-            <Notices />
+            <Notices client={client} plugins={plugins} browser={browser} server={!back} go={go} />
           ) : section === 'shortcuts' ? (
             <ShortcutSettings />
           ) : (

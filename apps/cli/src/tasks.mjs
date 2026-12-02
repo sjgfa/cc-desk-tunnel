@@ -15,6 +15,10 @@ const clip = (text, length = 200) => {
   return line.length > length ? `${line.slice(0, length)}…` : line;
 };
 
+// The service denies a removal nobody answers within two minutes; this computer's clock may differ from its a little.
+const secondsLeft = (deadline) =>
+  Math.min(120, Math.max(0, Math.ceil((Date.parse(deadline) - Date.now()) / 1000)));
+
 // What to do next, said to whoever reads the error output: the words a program needs to carry on.
 export function next(result) {
   const id = short(result.session_id);
@@ -33,6 +37,7 @@ export function next(result) {
               ),
             }),
         approval.reason && t('cli:next.reason', { reason: approval.reason }),
+        approval.deadline && t('cli:next.deadline', { seconds: secondsLeft(approval.deadline) }),
         approval.kind === 'plan'
           ? t('cli:next.approvePlan', { id })
           : t('cli:next.approveTool', { id }),
@@ -366,6 +371,18 @@ export async function stop(context, values, ref) {
   else context.err(t('cli:task.stopped'));
   return EXIT.done;
 }
+
+// `ccdt mute <ID>` and `ccdt unmute <ID>`: no window notifies of the session and no plugin pushes it, or again.
+async function muting(context, values, ref, muted) {
+  const { service, session } = await opened(context, ref);
+  await service.request({ type: 'session.mute', sessionId: session.id, muted });
+  await context.release(service);
+  if (values.json) context.out(JSON.stringify({ session_id: session.id, muted }));
+  else context.err(t(muted ? 'cli:task.muted' : 'cli:task.unmuted'));
+  return EXIT.done;
+}
+export const mute = (context, values, ref) => muting(context, values, ref, true);
+export const unmute = (context, values, ref) => muting(context, values, ref, false);
 
 // What Claude waits on in the session now, read from its latest history. Unless only the answer is sent (`bg`),
 // the command goes on as Claude does, which on this computer needs its execution channel.

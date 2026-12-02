@@ -1,5 +1,8 @@
 import {
   ArrowRight,
+  Bell,
+  BellOff,
+  Blocks,
   Bot,
   Brain,
   FileText,
@@ -9,13 +12,17 @@ import {
   ChevronRight,
   Code2,
   Copy,
+  Eye,
   FolderOpen,
+  Globe,
   Laptop,
   Monitor,
   Plus,
   Server,
+  ShieldAlert,
   Smartphone,
   SquareTerminal,
+  Timer,
   X,
 } from 'lucide-react';
 import { useT } from './i18n.ts';
@@ -59,6 +66,17 @@ export default function Figure({
           command={`ssh device-${slug(other)}-pwsh  # Remove-Item .\\build -Recurse`}
           device={other}
           note={t('help:figures.runsOn', { device: other })}
+        />
+      );
+    // A safety check's card in Auto approval: the removal, why it is asked about, and the time left to answer.
+    case 'safety-approval':
+      return (
+        <Approval
+          tool="Bash"
+          command={`ssh device-${slug(other)}-bash  # rm -rf ~`}
+          device={other}
+          note=""
+          safety={`Dangerous rm operation on critical path: ~ (on device-${slug(other)}-bash)`}
         />
       );
     case 'modes':
@@ -314,6 +332,145 @@ export default function Figure({
           <div className="fig-message-box">{t('session:composer.placeholder')}</div>
         </div>
       );
+    // A program on the server reaching a service of this computer through a forward.
+    case 'forward':
+      return (
+        <div className="fig fig-sync" aria-hidden="true">
+          <div className="fig-sync-side server">
+            <p>
+              <Server /> {t('help:figures.forward.server')}
+            </p>
+            <ul className="fig-files">
+              <li>
+                <SquareTerminal />
+                <code>curl 127.0.0.1:8080</code>
+              </li>
+            </ul>
+            <small>{t('help:figures.forward.program')}</small>
+          </div>
+          <div className="fig-sync-arrow">
+            <ArrowRight />
+            <span>{t('help:figures.forward.channel')}</span>
+          </div>
+          <div className="fig-sync-side">
+            <p>
+              <Laptop /> {browser ? other : here}
+            </p>
+            <ul className="fig-files">
+              <li>
+                <Globe />
+                <code>127.0.0.1:3000</code>
+              </li>
+            </ul>
+            <small>{t('help:figures.forward.reaches')}</small>
+          </div>
+        </div>
+      );
+    // The desktop client asking the user about a forward Claude requests.
+    case 'forward-request':
+      return (
+        <div className="fig fig-export" aria-hidden="true">
+          <p className="fig-dialog-title">{t('settings:forwards.request.title')}</p>
+          <p className="fig-label">
+            {t('settings:forwards.request.from', { title: t('help:figures.forward.session') })}
+          </p>
+          <div className="fig-mode current">
+            <span>
+              <strong>web</strong>
+              <small>
+                {t('settings:forwards.route', { port: 8080, target: '127.0.0.1:3000' })}
+              </small>
+            </span>
+          </div>
+          <p className="fig-label">{t('settings:forwards.request.note')}</p>
+          <div className="fig-range fig-answer">
+            <span>{t('settings:forwards.request.decline')}</span>
+            <span className="current">{t('settings:forwards.request.accept')}</span>
+          </div>
+        </div>
+      );
+    // Claude on the server calling local MCP servers hosted by this computer's client over the channel.
+    case 'mcp':
+      return (
+        <div className="fig fig-sync" aria-hidden="true">
+          <div className="fig-sync-side server">
+            <p>
+              <Server /> {t('help:figures.mcp.server')}
+            </p>
+            <ul className="fig-files">
+              <li>
+                <Bot />
+                <span>{t('help:figures.mcp.session')}</span>
+              </li>
+            </ul>
+            <small>{t('help:figures.mcp.auto')}</small>
+          </div>
+          <div className="fig-sync-arrow">
+            <ArrowRight />
+            <span>{t('help:figures.mcp.channel')}</span>
+          </div>
+          <div className="fig-sync-side">
+            <p>
+              <Laptop /> {browser ? other : here}
+            </p>
+            <ul className="fig-files">
+              <li>
+                <Blocks />
+                <code>playwright</code>
+              </li>
+              <li>
+                <Globe />
+                <code>figma</code>
+              </li>
+            </ul>
+            <small>{t('help:figures.mcp.hosted')}</small>
+          </div>
+        </div>
+      );
+    case 'notify':
+      return (
+        <div className="fig fig-notify" aria-hidden="true">
+          <div className="fig-notify-row">
+            <span>
+              <Bell /> {t('help:figures.notify.waiting')}
+            </span>
+            <ArrowRight className="fig-notify-arrow" />
+            <span className="fig-notify-to">
+              <Monitor /> {t('help:figures.notify.here')}
+              <Smartphone /> {t('help:figures.notify.phone')}
+            </span>
+          </div>
+          <div className="fig-notify-row quiet">
+            <span>
+              <BellOff /> {t('help:figures.notify.muted')}
+            </span>
+            <ArrowRight className="fig-notify-arrow" />
+            <span className="fig-notify-to">
+              <X /> {t('help:figures.notify.nothing')}
+            </span>
+          </div>
+          <div className="fig-notify-row quiet">
+            <span>
+              <ChevronDown />
+              <span className="fig-notify-name">{other}</span>
+              <BellOff className="fig-notify-bell" />
+            </span>
+            <ArrowRight className="fig-notify-arrow" />
+            <span className="fig-notify-to">
+              <Smartphone /> {t('help:figures.notify.deviceQuietTo')}
+            </span>
+          </div>
+          <div className="fig-notify-row quiet">
+            <span>
+              <Eye /> {t('help:figures.notify.viewed')}
+            </span>
+            <ArrowRight className="fig-notify-arrow" />
+            <span className="fig-notify-to">
+              <X /> {t('help:figures.notify.seen')}
+            </span>
+          </div>
+        </div>
+      );
   }
 }
 
@@ -342,11 +499,14 @@ function Approval({
   command,
   device,
   note,
+  safety,
 }: {
   tool: string;
   command: string;
   device: string;
   note: string;
+  // Why a safety check asks: the card then counts down, as one does in Auto approval.
+  safety?: string;
 }) {
   const t = useT();
   return (
@@ -365,8 +525,25 @@ function Approval({
           {t('session:tool.copyInput')}
         </div>
         <code className="fig-approval-command">{command}</code>
+        {safety && (
+          <div className="fig-approval-safety">
+            <ShieldAlert />
+            <span>
+              <b>{t('session:approval.safety')}</b>
+              <small>{safety}</small>
+            </span>
+          </div>
+        )}
         <div className="fig-approval-foot">
-          <small>{note}</small>
+          {safety ? (
+            <small className="fig-approval-countdown">
+              <Timer />
+              {t('session:approval.countdown', { time: '1:42' })}
+              <u>{t('session:approval.hold')}</u>
+            </small>
+          ) : (
+            <small>{note}</small>
+          )}
           <span className="fig-pill">
             <X />
             {t('session:approval.deny')}

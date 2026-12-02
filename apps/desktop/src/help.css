@@ -1058,6 +1058,47 @@
   color: var(--muted);
   font-size: 12px;
 }
+.fig-approval-safety {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 12px;
+  border-top: 1px solid var(--line-soft);
+  color: var(--warn-text);
+  font-size: 12.5px;
+}
+.fig-approval-safety > svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin-top: 1px;
+}
+.fig-approval-safety span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.fig-approval-safety small {
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.fig-approval-foot .fig-approval-countdown {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--warn-text);
+  font-variant-numeric: tabular-nums;
+}
+.fig-approval-countdown svg {
+  width: 13px;
+  height: 13px;
+}
+.fig-approval-countdown u {
+  color: var(--accent);
+  text-decoration: none;
+}
 .fig-pill {
   display: inline-flex;
   align-items: center;
@@ -1418,9 +1459,62 @@
   border: 1px solid var(--line);
   border-radius: 999px;
 }
+.fig-answer {
+  justify-content: flex-end;
+  margin-top: 12px;
+}
 .fig-range span.current {
   border-color: var(--accent);
   background: var(--selected);
+}
+.fig-notify {
+  display: grid;
+  gap: 8px;
+  max-width: 500px;
+  margin: 0 auto;
+  background: var(--surface);
+}
+.fig-notify-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  font-size: 12.5px;
+}
+.fig-notify-row > span:first-child {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.fig-notify-row svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.fig-notify-arrow {
+  color: var(--faint);
+}
+.fig-notify-to {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+.fig-notify-row.quiet > span:first-child {
+  color: var(--muted);
+}
+.fig-notify-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fig-notify-bell {
+  color: var(--faint);
 }
 .fig-folders {
   max-width: 420px;

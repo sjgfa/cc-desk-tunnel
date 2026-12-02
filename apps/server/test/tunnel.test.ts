@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  DEVICE_FILES,
   Door,
   deviceHosts,
   probeOutput,
@@ -11,7 +12,7 @@ import {
   Tunnel,
   writeDevices,
 } from '../src/tunnel.ts';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
@@ -22,13 +23,16 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { connect } from 'node:net';
+import { dirname, join, sep } from 'node:path';
+import { connect, createServer } from 'node:net';
 import type { Socket } from 'node:net';
 import { once } from 'node:events';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocket, WebSocketServer } from 'ws';
+import http2 from 'node:http2';
+import { TUNNEL_TARGETS, forwardTarget } from '@cc-desk-tunnel/protocol';
+import { accept, playDevice } from './fixtures/carrier.ts';
 import type { TestContext } from 'node:test';
 import { sshPath } from '../src/claude.ts';
 import { sessionPrompt } from '../src/session-prompt.ts';
@@ -37,25 +41,14 @@ import type { Execution } from '../src/device-terms.ts';
 const windows: Execution = { platform: 'win32', shells: ['pwsh'] };
 const gitBash: Execution = { platform: 'win32', shells: ['pwsh', 'bash'] };
 
-// A tunnel whose device is this test: each request for a channel is recorded, and `device.open` answers one
-// with a real WebSocket pair, handing the service's end to the tunnel as the service would.
+// A tunnel whose device is this test: `carrier()` opens the device's end of a carrier over a real WebSocket pair and
+// hands the service's end to the tunnel, as the service does; the CONNECT streams the tunnel opens arrive there.
 async function harness(t: TestContext, pairMs = 5000) {
   const directory = mkdtempSync(join(tmpdir(), 'claude-tunnel-'));
   const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
   await once(wss, 'listening');
-  const requests: string[] = [];
-  let accept = true;
   let unexpected = 0;
-  const tunnel = new Tunnel(
-    { pairMs },
-    directory,
-    randomUUID(),
-    (channelId) => {
-      requests.push(channelId);
-      return accept;
-    },
-    () => unexpected++,
-  );
+  const tunnel = new Tunnel({ pairMs }, directory, randomUUID(), () => unexpected++);
   const offer = await tunnel.start();
   t.after(async () => {
     await tunnel.close();
@@ -64,37 +57,25 @@ async function harness(t: TestContext, pairMs = 5000) {
     rmSync(directory, { recursive: true, force: true });
   });
   const url = `ws://127.0.0.1:${(wss.address() as { port: number }).port}`;
-  // Several channels may be opened at once: each is told apart by the path its device end asked for.
-  const arrivals = new Map<string, (service: WebSocket) => void>();
-  wss.on('connection', (service, request) => arrivals.get(request.url ?? '')?.(service));
   return {
     tunnel,
     offer,
-    requests,
-    refuseRequests: () => (accept = false),
     unexpected: () => unexpected,
     ssh: () => connect(tunnel.port, '127.0.0.1'),
-    // Waits until the tunnel has asked for `count` channels.
-    async requested(count: number) {
-      for (let attempt = 0; requests.length < count; attempt++) {
-        assert.ok(attempt < 500, `only ${requests.length} of ${count} channels were requested`);
-        await delay(10);
-      }
-      return requests;
-    },
-    // Opens the device's end of a channel and attaches the service's end; resolves to the device's end.
-    async open(channelId: string, autoPong = true) {
-      const path = `/${randomUUID()}`;
-      const accepted = new Promise<WebSocket>((resolve) => arrivals.set(path, resolve));
-      const device = new WebSocket(url + path, { autoPong });
-      const service = await accepted;
-      await once(device, 'open');
-      return { device, service, attached: tunnel.attach(channelId, service) };
+    async carrier() {
+      const accepted = once(wss, 'connection') as Promise<[WebSocket]>;
+      const socket = new WebSocket(url);
+      const device = playDevice(socket);
+      const [service] = await accepted;
+      return { socket, service, attached: tunnel.attachCarrier(service), ...device };
     },
   };
 }
+// A connection that is reset is closed all the same; `once` would take the error before its close for a failure.
 const closed = (socket: Socket) =>
-  socket.destroyed ? Promise.resolve() : once(socket, 'close').then(() => undefined);
+  socket.destroyed
+    ? Promise.resolve()
+    : new Promise<void>((resolve) => socket.on('error', () => {}).once('close', () => resolve()));
 function collect(socket: Socket) {
   const chunks: Buffer[] = [];
   socket.on('data', (chunk) => chunks.push(chunk));
@@ -235,10 +216,15 @@ test('a session reaches its device by ssh, scp and sftp of its own, and every ot
   const ssh = sessionSsh(directory, session, { configPath: door });
   assert.equal(existsSync(join(directory, 'session-ssh', `${session}.conf`)), false);
   assert.equal(ssh.configPath, join(directory, 'session-ssh', session, 'config'));
+  // Then, where the service runs as made for it, what a device's name that nothing above took comes to.
+  const [written, offline] = readFileSync(ssh.configPath, 'utf8').split(
+    /^(?=Host device device-\*$)/m,
+  );
   assert.equal(
-    readFileSync(ssh.configPath, 'utf8'),
+    written,
     `Include ${JSON.stringify(door)}\nInclude ${JSON.stringify(join(directory, 'devices', 'hosts'))}\nHost * !device !device-*\n  Include ~/.ssh/config /etc/ssh/ssh_config\n`,
   );
+  assert.equal(offline !== undefined, process.platform !== 'win32');
   assert.match(readFileSync(ssh.fileConfigPath!, 'utf8'), /devices[\\/]file-hosts/);
   for (const name of ['ssh', 'scp', 'sftp']) {
     const configPath = name === 'ssh' ? ssh.configPath : ssh.fileConfigPath!;
@@ -272,6 +258,12 @@ test('a session reaches its device by ssh, scp and sftp of its own, and every ot
   // With none of the user's computers listed yet the session still reaches its own, and `devices` says so.
   const devices = () => execFileSync(join(ssh.bin!, 'devices'), { encoding: 'utf8' });
   assert.equal(devices(), "None of the user's computers is online.\n");
+  // A computer that is not online: ssh says so, where it would otherwise fail to look the name up.
+  for (const host of ['device-gone', 'device-gone-zsh']) {
+    const result = spawnSync(join(ssh.bin!, 'ssh'), [host, 'true'], { encoding: 'utf8' });
+    assert.equal(result.status, 255);
+    assert.match(result.stderr, new RegExp(`^${host} is not online now: .* Run devices `));
+  }
 });
 test("the user's computers online are hosts of every session, each by a name of its own", (t) => {
   // A name gives the host name; a name with nothing to give, one taken already, or one a shell would end, the
@@ -293,8 +285,14 @@ test("the user's computers online are hosts of every session, each by a name of 
 
   const directory = mkdtempSync(join(tmpdir(), 'claude-devices-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const door = (port: number, platform: 'win32' | 'darwin', shells: ('pwsh' | 'bash' | 'zsh')[]) =>
+  const door = (
+    port: number,
+    platform: 'win32' | 'darwin',
+    shells: ('pwsh' | 'bash' | 'zsh')[],
+    forwards: { id: string; port: number }[] = [],
+  ) =>
     ({
+      forwards: () => forwards,
       hosts: (name: string) => ({
         config: sshConfig(
           join(directory, 'devices', String(port)),
@@ -317,7 +315,15 @@ test("the user's computers online are hosts of every session, each by a name of 
       name: '工作站',
       platform: 'win32',
       ready: true,
-      door: door(32001, 'win32', ['pwsh', 'bash']),
+      door: door(
+        32001,
+        'win32',
+        ['pwsh', 'bash'],
+        [
+          { id: 'web', port: 8080 },
+          { id: 'db', port: 15432 },
+        ],
+      ),
     },
     {
       id: 'b2000000-0000-4000-8000-000000000000',
@@ -337,7 +343,7 @@ test("the user's computers online are hosts of every session, each by a name of 
   ]);
   assert.equal(
     readFileSync(join(directory, 'devices', 'list'), 'utf8'),
-    `${mine}\tWindows\t工作站\tready\tdevice-a10000 device-a10000-pwsh device-a10000-bash\n` +
+    `${mine}\tWindows\t工作站\tready\tdevice-a10000 device-a10000-pwsh device-a10000-bash\t8080:web 15432:db\n` +
       'b2000000-0000-4000-8000-000000000000\tmacOS\tMacBook Pro \taway\tdevice-macbook-pro device-macbook-pro-zsh\n',
   );
   const config = readFileSync(join(directory, 'devices', 'hosts'), 'utf8');
@@ -363,6 +369,7 @@ test("the user's computers online are hosts of every session, each by a name of 
     execFileSync(join(ssh.bin!, 'devices'), { encoding: 'utf8' }),
     'Windows "工作站", this session\'s own computer, also reached as device\n' +
       '  hosts: device-a10000 device-a10000-pwsh device-a10000-bash\n' +
+      "  forwards, on this server's loopback: 127.0.0.1:8080 (web), 127.0.0.1:15432 (db)\n" +
       'macOS "MacBook Pro ", reconnecting: a command waits up to a minute for it\n' +
       '  hosts: device-macbook-pro device-macbook-pro-zsh\n',
   );
@@ -390,90 +397,61 @@ test('the tunnel offers a secret of its own and compares it without leaking its 
   assert.equal(first.tunnel.matches(first.offer.secret.slice(1)), false);
   assert.equal(first.tunnel.matches(''), false);
 });
-test('an SSH connection asks for one channel and is joined to it byte for byte, both ways', async (t) => {
+test('an SSH connection is one CONNECT stream to the SSH service, joined byte for byte both ways', async (t) => {
   const device = await harness(t);
   const ssh = device.ssh();
   const received = collect(ssh);
-  // What `ssh` says before its channel exists waits on the connection; nothing is lost or read early.
+  // What `ssh` says before there is a carrier waits on the connection; nothing is lost or read early.
   ssh.write('SSH-2.0-client\r\n');
-  const [channelId] = await device.requested(1);
-  const channel = await device.open(channelId!);
-  assert.equal(channel.attached, true);
-  const [greeting, binary] = (await once(channel.device, 'message')) as [Buffer, boolean];
-  assert.equal(binary, true);
-  assert.equal(greeting.toString(), 'SSH-2.0-client\r\n');
-  // Well beyond every buffer on the way, so that flow control in both directions is exercised.
-  const outbound = randomBytes(24 * 1024 * 1024);
-  const inbound = randomBytes(24 * 1024 * 1024);
+  await delay(50);
+  const carrier = await device.carrier();
+  assert.equal(carrier.attached, true);
+  const { stream, headers } = await carrier.next();
+  assert.equal(headers[':method'], 'CONNECT');
+  assert.equal(headers[':authority'], TUNNEL_TARGETS.ssh);
+  accept(stream);
   const fromSsh = createHash('sha256');
+  let head = Buffer.alloc(0);
   let fromSshBytes = 0;
-  channel.device.on('message', (chunk: Buffer) => {
+  stream.on('data', (chunk: Buffer) => {
+    if (head.length < 16) head = Buffer.concat([head, chunk]).subarray(0, 16);
     fromSsh.update(chunk);
     fromSshBytes += chunk.length;
   });
+  for (let attempt = 0; fromSshBytes < 16; attempt++) {
+    assert.ok(attempt < 300);
+    await delay(10);
+  }
+  assert.equal(head.toString(), 'SSH-2.0-client\r\n');
+  // Well beyond every window on the way, so that flow control in both directions is exercised.
+  const outbound = randomBytes(24 * 1024 * 1024);
+  const inbound = randomBytes(24 * 1024 * 1024);
   ssh.write(outbound);
-  for (let offset = 0; offset < inbound.length; offset += 60000)
-    channel.device.send(inbound.subarray(offset, offset + 60000));
-  for (let attempt = 0; fromSshBytes < outbound.length || received().length < inbound.length;) {
+  stream.write(inbound);
+  for (
+    let attempt = 0;
+    fromSshBytes < 16 + outbound.length || received().length < inbound.length;
+  ) {
     assert.ok(attempt++ < 3000, 'transfer stalled');
     await delay(10);
   }
-  assert.equal(fromSsh.digest('hex'), createHash('sha256').update(outbound).digest('hex'));
+  const expected = createHash('sha256').update('SSH-2.0-client\r\n').update(outbound);
+  assert.equal(fromSsh.digest('hex'), expected.digest('hex'));
   assert.equal(received().equals(inbound), true);
-  assert.equal(device.requests.length, 1);
 });
-test(
-  'SSH upload waits for device receipts, ignores unrelated pongs and drains the tail before close',
-  { timeout: 5000 },
-  async (t) => {
-    const f = await harness(t);
-    const ssh = f.ssh();
-    const { device } = await f.open((await f.requested(1))[0]!, false);
-    const payload = randomBytes(512 * 1024 + 37);
-    const received: Buffer[] = [];
-    const marks: Buffer[] = [];
-    let release = false;
-    let bytes = 0;
-    device.on('message', (data: Buffer) => {
-      received.push(data);
-      bytes += data.length;
-    });
-    device.on('ping', (mark: Buffer) => {
-      marks.push(mark);
-      if (release) device.pong(mark);
-    });
-    const ended = once(device, 'close');
-    ssh.end(payload);
-    while (marks.length < 2) await delay(5);
-    const held = bytes;
-    assert.ok(held > 0 && held < payload.length);
-    device.pong();
-    device.pong('unrelated');
-    await delay(35);
-    assert.equal(bytes, held);
-    release = true;
-    // WebSocket permits a receiver to answer only the most recent ping.
-    device.pong(marks.at(-1)!);
-    await ended;
-    assert.deepEqual(Buffer.concat(received), payload);
-    assert.equal(Number(marks.at(-1)!.toString()), payload.length);
-  },
-);
-
-test('concurrent SSH connections each get their own channel, whatever order the device answers in', async (t) => {
+test('concurrent SSH connections are each a stream of their own', async (t) => {
   const device = await harness(t);
+  const carrier = await device.carrier();
   const sockets = Array.from({ length: 20 }, () => device.ssh());
-  // The tunnel names channels in the order connections arrive, which is not the order they were made in:
-  // each connection says who it is, and its channel must hear exactly that.
+  // Each connection says who it is, and its stream must hear exactly that, whatever order they arrive in.
   sockets.forEach((socket, index) => socket.write(`connection ${index}\n`));
-  const requests = [...(await device.requested(20))].reverse();
   const outputs = sockets.map(collect);
   const heard = await Promise.all(
-    requests.map(async (channelId) => {
-      const channel = await device.open(channelId);
-      assert.equal(channel.attached, true);
-      const [said] = (await once(channel.device, 'message')) as [Buffer];
-      channel.device.send(Buffer.from(`echo ${said}`));
+    sockets.map(async () => {
+      const { stream } = await carrier.next();
+      accept(stream);
+      const [said] = (await once(stream, 'data')) as [Buffer];
+      stream.write(`echo ${said}`);
       return said.toString();
     }),
   );
@@ -486,79 +464,97 @@ test('concurrent SSH connections each get their own channel, whatever order the 
     assert.equal(output().toString(), `echo connection ${index}\n`),
   );
 });
-test('a channel is taken once; an unknown or repeated name is refused', async (t) => {
-  const device = await harness(t);
-  const ssh = device.ssh();
-  const [channelId] = await device.requested(1);
-  assert.equal((await device.open(randomUUID())).attached, false);
-  assert.equal((await device.open(channelId!)).attached, true);
-  assert.equal((await device.open(channelId!)).attached, false);
-  ssh.destroy();
-});
-test('an SSH connection whose channel does not come in time is dropped, and its late channel refused', async (t) => {
+test('an SSH connection waits for a carrier only so long, then is dropped', async (t) => {
   const device = await harness(t, 150);
   const ssh = device.ssh();
   const started = Date.now();
-  const [channelId] = await device.requested(1);
   await closed(ssh);
   assert.ok(Date.now() - started >= 140 && Date.now() - started < 3000);
-  assert.equal((await device.open(channelId!)).attached, false);
 });
-test('an SSH connection is dropped at once when the device cannot be asked', async (t) => {
-  const device = await harness(t, 60000);
-  device.refuseRequests();
-  const ssh = device.ssh();
-  const started = Date.now();
-  await closed(ssh);
-  assert.ok(Date.now() - started < 3000);
-});
-test('the end of an SSH connection closes its channel after delivering what was sent, and the reverse', async (t) => {
+test('each way of a connection ends on its own, as TCP says, after delivering what was sent', async (t) => {
   const device = await harness(t);
-  // ssh finishes: everything it wrote arrives, then the channel closes cleanly.
+  const carrier = await device.carrier();
+  // ssh finishes sending first: all of it arrives and the stream ends, while the device can still answer.
   const first = device.ssh();
-  const channel = await device.open((await device.requested(1))[0]!);
+  const output = collect(first);
+  const { stream } = await carrier.next();
+  accept(stream);
   let bytes = 0;
-  channel.device.on('message', (chunk: Buffer) => (bytes += chunk.length));
+  stream.on('data', (chunk: Buffer) => (bytes += chunk.length));
   first.end(Buffer.alloc(4 * 1024 * 1024, 7));
-  const [code] = (await once(channel.device, 'close')) as [number];
+  await once(stream, 'end');
   assert.equal(bytes, 4 * 1024 * 1024);
-  assert.equal(code, 1005);
+  stream.end('answer after your end');
   await closed(first);
-  // The device finishes: everything it sent arrives, then ssh sees the end.
+  assert.equal(output().toString(), 'answer after your end');
+  // The device finishes first: everything it sent arrives, then ssh sees the end.
   const second = device.ssh();
-  const output = collect(second);
-  const other = await device.open((await device.requested(2))[1]!);
-  for (let sent = 0; sent < 64; sent++) other.device.send(Buffer.alloc(65536, 9));
-  other.device.close();
+  const received = collect(second);
+  const other = accept((await carrier.next()).stream);
+  for (let sent = 0; sent < 64; sent++) other.write(Buffer.alloc(65536, 9));
+  other.end();
   await once(second, 'end');
-  assert.equal(output().length, 64 * 65536);
+  assert.equal(received().length, 64 * 65536);
   await closed(second);
 });
-test('a channel cut without a goodbye ends its SSH connection, and others go on', async (t) => {
+test('a reset either way is a reset, and a target the device does not take resets the connection', async (t) => {
   const device = await harness(t);
-  const [cut, kept] = [device.ssh(), device.ssh()];
-  cut.write('cut');
-  kept.write('kept');
-  const requests = await device.requested(2);
-  const channels = await Promise.all(requests.map((channelId) => device.open(channelId)));
-  const said = await Promise.all(
-    channels.map(async (channel) => ((await once(channel.device, 'message')) as [Buffer])[0]),
-  );
-  const index = said.findIndex((text) => text.toString() === 'cut');
-  channels[index]!.device.terminate();
-  await closed(cut);
-  const output = collect(kept);
-  channels[1 - index]!.device.send(Buffer.from('still here'));
-  for (let attempt = 0; !output().length; attempt++) {
-    assert.ok(attempt < 300);
-    await delay(10);
-  }
-  assert.equal(output().toString(), 'still here');
+  const carrier = await device.carrier();
+  const reset = (socket: Socket) =>
+    new Promise((resolve) =>
+      socket.once('error', (error: NodeJS.ErrnoException) => resolve(error.code)),
+    );
+  // The device resets the stream: ssh's connection is reset.
+  const first = device.ssh();
+  const firstReset = reset(first);
+  const { stream } = await carrier.next();
+  accept(stream);
+  stream.write('hello');
+  await once(first, 'data');
+  // As the device does: reset at once (`close(code)` would first end the stream in order).
+  stream.destroy(new Error('target reset'));
+  assert.equal(await firstReset, 'ECONNRESET');
+  // ssh's connection is reset: so is the stream.
+  const second = device.ssh();
+  const target = accept((await carrier.next()).stream);
+  second.write('x');
+  await once(target, 'data');
+  const streamClosed = new Promise((resolve) => target.once('close', resolve));
+  second.resetAndDestroy();
+  await streamClosed;
+  assert.notEqual(target.rstCode, http2.constants.NGHTTP2_NO_ERROR);
+  // The device does not take the connection.
+  const third = device.ssh();
+  const thirdReset = reset(third);
+  (await carrier.next()).stream.respond({ ':status': 404 }, { endStream: true });
+  assert.equal(await thirdReset, 'ECONNRESET');
+});
+test('a carrier cut without a goodbye resets its connections; a new one carries the next, and replaces an old', async (t) => {
+  const device = await harness(t);
+  const first = await device.carrier();
+  const [cut, also] = [device.ssh(), device.ssh()];
+  for (const socket of [cut, also]) accept((await first.next()).stream);
+  const ended = Promise.all([closed(cut), closed(also)]);
+  first.socket.terminate();
+  await ended;
+  // Meanwhile a new connection waits; the next carrier takes it.
+  const waiting = device.ssh();
+  waiting.write('late');
+  await delay(50);
+  const second = await device.carrier();
+  const late = accept((await second.next()).stream);
+  assert.equal(((await once(late, 'data')) as [Buffer])[0].toString(), 'late');
+  // A newer carrier replaces one that is still open: the old one is closed, and new connections take the new one.
+  const replaced = new Promise((resolve) => second.socket.once('close', resolve));
+  const third = await device.carrier();
+  await replaced;
+  device.ssh();
+  assert.equal((await third.next()).headers[':authority'], TUNNEL_TARGETS.ssh);
+  assert.equal(second.arrived.length, 0);
 });
 test('more SSH connections than may wait at once are dropped instead of queued', async (t) => {
   const device = await harness(t, 60000);
   const sockets = Array.from({ length: 40 }, () => device.ssh());
-  await device.requested(32);
   const dropped = sockets.map((socket) => {
     let done = false;
     void closed(socket).then(() => (done = true));
@@ -570,23 +566,44 @@ test('more SSH connections than may wait at once are dropped instead of queued',
   }
   await delay(100);
   assert.equal(dropped.filter((done) => done()).length, 8);
-  assert.equal(device.requests.length, 32);
+  // Those kept go on the carrier when it comes.
+  const carrier = await device.carrier();
+  for (let index = 0; index < 32; index++) await carrier.next();
 });
-test('closing the tunnel ends waiting and joined SSH connections, their channels, the port and the directory', async (t) => {
+test('closing the tunnel ends waiting and joined SSH connections, the carrier, the port and the directory', async (t) => {
   const device = await harness(t, 60000);
-  const [joined, waiting] = [device.ssh(), device.ssh()];
-  const requests = await device.requested(2);
-  const channel = await device.open(requests[0]!);
+  const carrier = await device.carrier();
+  const joined = device.ssh();
+  const joinedClosed = closed(joined);
+  accept((await carrier.next()).stream);
+  carrier.socket.terminate();
+  const second = await device.carrier();
+  second.socket.terminate();
+  await delay(50);
+  const waiting = device.ssh();
+  const waitingClosed = closed(waiting);
+  await once(waiting, 'connect');
+  const third = await device.carrier();
+  // Taken off the carrier at once: wait for the one that was waiting to arrive before closing.
+  await third.next();
+  const kept = device.ssh();
+  const keptClosed = closed(kept);
+  await third.next();
   assert.equal(existsSync(device.tunnel.directory), true);
   const port = device.tunnel.port;
-  const ended = Promise.all([closed(joined), closed(waiting), once(channel.device, 'close')]);
+  const ended = Promise.all([
+    joinedClosed,
+    waitingClosed,
+    keptClosed,
+    new Promise((resolve) => third.socket.once('close', resolve)),
+  ]);
   await device.tunnel.close();
   await ended;
   assert.equal(existsSync(device.tunnel.directory), false);
   const late = connect(port, '127.0.0.1');
   const [error] = (await once(late, 'error')) as [NodeJS.ErrnoException];
   assert.equal(error.code, 'ECONNREFUSED');
-  assert.equal((await device.open(requests[1]!)).attached, false);
+  assert.equal((await device.carrier()).attached, false);
   assert.equal(device.unexpected(), 0);
   // Closing twice is the same close.
   assert.equal(device.tunnel.close(), device.tunnel.close());
@@ -634,13 +651,18 @@ test('a device keeps one door: commands begun while it is away wait for its next
   assert.notEqual(port, first.tunnel.port);
   assert.match(config, /ConnectTimeout 16\b/);
   assert.match(readFileSync(join(door.directory, 'known_hosts'), 'utf8'), /first/);
+  // The file panel's copy, which SSH reads as the service, unconfined, is out of the directory sessions may change.
+  const filesConfig = door.files!.configPath;
+  assert.ok(filesConfig.startsWith(join(directory, DEVICE_FILES) + sep));
+  assert.match(readFileSync(filesConfig, 'utf8'), new RegExp(`Port ${port}\\b`));
+  assert.ok(!readFileSync(filesConfig, 'utf8').includes(door.directory));
 
   // Through the door the connection is the tunnel's like any other.
+  const firstCarrier = await first.carrier();
   const through = connect(port, '127.0.0.1');
-  const [channelId] = await first.requested(1);
-  const { device } = await first.open(channelId);
+  const reached = accept((await firstCarrier.next()).stream);
   through.write('ping');
-  assert.equal((await once(device, 'message'))[0].toString(), 'ping');
+  assert.equal(((await once(reached, 'data')) as [Buffer])[0].toString(), 'ping');
   through.destroy();
 
   // The device goes: what is begun now is held, and goes to the tunnel that comes next.
@@ -648,17 +670,24 @@ test('a device keeps one door: commands begun while it is away wait for its next
   const waiting = connect(port, '127.0.0.1');
   await once(waiting, 'connect');
   await delay(50);
-  assert.equal(first.requests.length, 1);
+  assert.equal(firstCarrier.arrived.length, 0);
   const second = await harness(t);
   second.tunnel.credentials = credentials('second');
   door.use(second.tunnel);
   assert.equal(door.ssh!.configPath, configPath);
   assert.match(readFileSync(join(door.directory, 'known_hosts'), 'utf8'), /second/);
   assert.equal(readFileSync(join(door.directory, 'identity'), 'utf8'), 'private second\n');
-  const [next] = await second.requested(1);
-  const joined = await second.open(next);
+  assert.equal(
+    readFileSync(
+      join(directory, DEVICE_FILES, door.directory.split(sep).pop()!, 'identity'),
+      'utf8',
+    ),
+    'private second\n',
+  );
+  const secondCarrier = await second.carrier();
+  const joined = accept((await secondCarrier.next()).stream);
   waiting.write('late');
-  assert.equal((await once(joined.device, 'message'))[0].toString(), 'late');
+  assert.equal(((await once(joined, 'data')) as [Buffer])[0].toString(), 'late');
   waiting.destroy();
 
   // Nobody comes back: the wait ends.
@@ -723,6 +752,11 @@ test('every session knows what else CC Desk Tunnel lets it do, and its help wher
     assert.match(prompt, /^## What else you can do here$/m);
     // Another session is reached through ccdt, which a session once told the user it could not do.
     assert.match(prompt, /reach the user's other sessions and start new ones, through ccdt/);
+    assert.match(
+      prompt,
+      /forward asks the user for a new one, which they approve on that computer/,
+    );
+    assert.match(prompt, /local MCP servers configured on this session's computer.*ccdt mcp/);
     // The server is a place to work as well, not only somewhere the project is not; a change to a project on a
     // computer is still done only there.
     assert.match(
@@ -830,4 +864,132 @@ test('a failed probe is told by what the device said, read as GBK where it is no
     'user@127.0.0.1: Permission denied (publickey).',
   );
   assert.equal(probeOutput(Buffer.from('x'.repeat(1000))).length, 300);
+});
+
+// A port nobody listens on, as far as this machine can tell a moment later.
+async function freePort() {
+  const probe = createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const { port } = probe.address() as { port: number };
+  await new Promise((resolve) => probe.close(resolve));
+  return port;
+}
+test('the device’s forwards listen on the loopback and reach it over the carrier by their IDs alone', async (t) => {
+  const h = await harness(t);
+  const device = await h.carrier();
+  await device.ready;
+  const [web, db] = [await freePort(), await freePort()];
+  assert.deepEqual(await h.tunnel.offer([{ id: 'web', port: web }]), [
+    { id: 'web', port: web, state: 'open' },
+  ]);
+  const client = connect(web, '127.0.0.1');
+  t.after(() => client.destroy());
+  const received = collect(client);
+  const { stream, headers } = await device.next();
+  // Its ID, never an address: where it goes is the device's to know.
+  assert.equal(headers[':authority'], forwardTarget('web'));
+  accept(stream);
+  client.write('GET /');
+  const [request] = (await once(stream, 'data')) as [Buffer];
+  assert.equal(request.toString(), 'GET /');
+  stream.end('200 OK');
+  await closed(client);
+  assert.equal(received().toString(), '200 OK');
+  // A port that something else holds is said to be taken; the others open all the same.
+  const holder = createServer().listen(db, '127.0.0.1');
+  await once(holder, 'listening');
+  t.after(() => new Promise((resolve) => holder.close(resolve)));
+  assert.deepEqual(
+    await h.tunnel.offer([
+      { id: 'web', port: web },
+      { id: 'db', port: db },
+    ]),
+    [
+      { id: 'web', port: web, state: 'open' },
+      { id: 'db', port: db, state: 'taken' },
+    ],
+  );
+  // One left out of the list stops listening.
+  assert.deepEqual(await h.tunnel.offer([]), []);
+  const refused = connect(web, '127.0.0.1');
+  const [error] = (await once(refused, 'error')) as [NodeJS.ErrnoException];
+  assert.equal(error.code, 'ECONNREFUSED');
+});
+test('forwards end with the tunnel', async (t) => {
+  const h = await harness(t);
+  const port = await freePort();
+  assert.deepEqual(await h.tunnel.offer([{ id: 'web', port }]), [
+    { id: 'web', port, state: 'open' },
+  ]);
+  await h.tunnel.close();
+  const refused = connect(port, '127.0.0.1');
+  const [error] = (await once(refused, 'error')) as [NodeJS.ErrnoException];
+  assert.equal(error.code, 'ECONNREFUSED');
+  // Offered after its end, nothing opens.
+  assert.deepEqual(await h.tunnel.offer([{ id: 'web', port }]), []);
+});
+
+test('a door exposes a fixed loopback mcpPort with a short away-hold and independent MCP target', async (t) => {
+  const first = await harness(t);
+  const directory = mkdtempSync(join(tmpdir(), 'claude-door-mcp-'));
+  const door = new Door({ holdMs: 2000, mcpHoldMs: 180 }, directory, randomUUID());
+  await door.start();
+  t.after(async () => {
+    await door.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  assert.ok(door.mcpPort > 0);
+  const credentials = (name: string) => ({
+    type: 'tunnel.credentials' as const,
+    connectionId: randomUUID(),
+    username: 'tester',
+    hostPublicKey: `ssh-ed25519 ${name}`,
+    privateKey: `private ${name}\n`,
+    shells: ['pwsh' as const],
+  });
+  first.tunnel.credentials = credentials('first');
+  door.use(first.tunnel);
+  const firstCarrier = await first.carrier();
+
+  // Traffic arriving on Door.mcpPort reaches the carrier with TUNNEL_TARGETS.mcp, and a client closing its
+  // HTTP socket cleanly (`end()`) resets the device-side CONNECT stream promptly so MCP cancellations fire.
+  const conn = connect(door.mcpPort, '127.0.0.1');
+  const arrival = await firstCarrier.next();
+  assert.equal(arrival.headers[':authority'], TUNNEL_TARGETS.mcp);
+  const reached = accept(arrival.stream);
+  conn.write('hello-mcp');
+  assert.equal(((await once(reached, 'data')) as [Buffer])[0].toString(), 'hello-mcp');
+  const closeBegan = Date.now();
+  const streamClosed = once(reached, 'close');
+  conn.end();
+  await streamClosed;
+  assert.ok(
+    Date.now() - closeBegan < 1000,
+    'expected MCP stream to close promptly on client end()',
+  );
+
+  // While the device is away, MCP connections wait briefly and succeed if the next tunnel arrives in time.
+  door.use(undefined);
+  const waiting = connect(door.mcpPort, '127.0.0.1');
+  await once(waiting, 'connect');
+  await delay(40);
+  const second = await harness(t);
+  second.tunnel.credentials = credentials('second');
+  door.use(second.tunnel);
+  const secondCarrier = await second.carrier();
+  const resumed = await secondCarrier.next();
+  assert.equal(resumed.headers[':authority'], TUNNEL_TARGETS.mcp);
+  const resumedStream = accept(resumed.stream);
+  waiting.write('after-reconnect');
+  assert.equal(((await once(resumedStream, 'data')) as [Buffer])[0].toString(), 'after-reconnect');
+  waiting.destroy();
+
+  // If the device stays away longer than `mcpHoldMs`, MCP connections fail fast (much sooner than `holdMs`).
+  door.use(undefined);
+  const lost = connect(door.mcpPort, '127.0.0.1');
+  await once(lost, 'connect');
+  const began = Date.now();
+  await closed(lost);
+  const elapsed = Date.now() - began;
+  assert.ok(elapsed >= 120 && elapsed < 1000, `expected fast mcpHoldMs timeout, got ${elapsed}ms`);
 });

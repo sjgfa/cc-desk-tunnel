@@ -9,10 +9,14 @@ import { Service, proxyFor } from './connection.mjs';
 import { readKeys } from './keys.mjs';
 import { pad, pick } from './picker.mjs';
 import { choices, entries, parse, readRemote, save, shown } from './settings.mjs';
-import { discard, protect, reveal } from './secret.mjs';
+import { discard, protect, revealLater } from './secret.mjs';
 import { bundled, desktop, releasePage, version } from './runtime.mjs';
 import { relay } from './terminal.mjs';
-import { markOnline, onlineAt, stayOnline } from './online.mjs';
+import { offeredFor, watchForwards } from '../../desktop/electron/forward-rules.mjs';
+import { acquireMcpHub } from '../../desktop/electron/mcp-hub.mjs';
+import { desktopCarries, markOnline, onlineAt, stayOnline } from './online.mjs';
+import { forwardCommand } from './forward.mjs';
+import { mcpCommand } from './mcp.mjs';
 import { FIRST_UPGRADABLE, download, install } from './upgrade.mjs';
 import { EXIT } from './agent.mjs';
 import { serveAcp } from './acp.mjs';
@@ -22,10 +26,12 @@ import {
   approve,
   deny,
   logs,
+  mute,
   printTask,
   status as statusOf,
   stop,
   tell,
+  unmute,
   wait,
 } from './tasks.mjs';
 import { UPDATE_TICK_MS, lookDue } from '../../desktop/src/update-check.ts';
@@ -76,7 +82,8 @@ const using = (run) =>
   run.surface !== 'terminal'
     ? t('cli:using.window')
     : t(`cli:using.${['working', 'waiting'].includes(run.activity) ? run.activity : 'idle'}`);
-const status = (session) => (session.activeRun ? ` [${using(session.activeRun)}]` : '');
+const status = (session) =>
+  `${session.activeRun ? ` [${using(session.activeRun)}]` : ''}${session.muted ? ` ${dim(t('cli:sessions.muted'))}` : ''}`;
 
 async function readSecret(prompt) {
   const input = process.stdin;
@@ -175,17 +182,37 @@ async function target(config, values) {
   return server;
 }
 
+// The token, as a promise: reading it back from the system's store takes a while (half a second through DPAPI on
+// Windows), which the connection to the service is made in. A service with no token kept is told at once.
 function credentials(server) {
-  const token = process.env.CCDT_TOKEN || reveal(server.url, server.token);
-  if (!token) throw new Error(t('cli:server.noToken'));
+  if (process.env.CCDT_TOKEN) return Promise.resolve(process.env.CCDT_TOKEN);
+  if (!server.token) throw new Error(t('cli:server.noToken'));
+  const token = revealLater(server.url, server.token).then((token) => {
+    if (!token) throw new Error(t('cli:server.noToken'));
+    return token;
+  });
+  // Told by whoever waits on it; meanwhile a failure is no unhandled rejection, which would end ccdt.
+  token.catch(() => {});
   return token;
 }
 
 // Where `ccdt online` of this computer says it is online, and for which service.
 const onlinePath = (config) => join(config.paths.cli, 'online.json');
+// Whether another program of this computer carries its commands for the service at `url`: a desktop client
+// connected to it, or else `ccdt online`. One execution channel serves them all.
+const carriedHere = (config, url) =>
+  desktopCarries(config.paths.desktop, url) || onlineAt(onlinePath(config), url);
 // A service connected to becomes the one used when none is named. The connection opens an execution channel for
-// Claude's commands as `tunnel` says; by default it does unless `ccdt online` carries this computer's already.
-async function signIn(config, values, quiet = false, tunnel = undefined) {
+// Claude's commands as `tunnel` says, or a function of the service's address says; by default it does unless
+// another program of this computer carries them already (`carriedHere`).
+async function signIn(
+  config,
+  values,
+  quiet = false,
+  tunnel = undefined,
+  forwards = undefined,
+  mcp = { base: config.paths.desktop, eager: false },
+) {
   const server = await target(config, values);
   const token = credentials(server);
   if (!quiet) say(dim(t('cli:server.connecting', { name: called(server, config.names()) })));
@@ -194,7 +221,12 @@ async function signIn(config, values, quiet = false, tunnel = undefined) {
     token,
     deviceId: config.device(),
     waits: config.waits,
-    tunnel: tunnel ?? !onlineAt(onlinePath(config), server.url),
+    forwards: forwards && (() => forwards(server.url)),
+    mcp,
+    tunnel:
+      typeof tunnel === 'function'
+        ? tunnel(server.url)
+        : (tunnel ?? !carriedHere(config, server.url)),
     log,
   });
   config.use(server.url);
@@ -309,7 +341,7 @@ const DESKTOP_UPGRADE = (next) =>
 
 async function upgrade(config, values) {
   const server = await target(config, values);
-  const token = credentials(server);
+  const token = await credentials(server);
   let current;
   try {
     const service = await signIn(config, values);
@@ -651,7 +683,7 @@ async function show(config, values, service, session, fresh) {
         if (service.tunnel) await service.channel();
         else
           try {
-            // `ccdt online` carries this computer's commands; where it no longer does, this window opens a channel.
+            // Another program carries this computer's commands; where it no longer does, this window opens a channel.
             await service.channel(5000);
           } catch (error) {
             if (service.ended) throw error;
@@ -680,7 +712,7 @@ async function show(config, values, service, session, fresh) {
         return 0;
       }
       if (result.how === 'stalled') continue;
-      // Let go for `ccdt online` gone: signed in again at once, with a channel of its own.
+      // Let go for the program that carried the commands gone: signed in again at once, with a channel of its own.
       const handover = service.handover;
       if (!handover) {
         process.stdout.write(`\x1b]0;${t('cli:open.reconnectingTitle')}\x07`);
@@ -699,8 +731,9 @@ async function show(config, values, service, session, fresh) {
   }
 }
 
-// Commands reach this computer by `ccdt online` while it is there. Where they have not for a few seconds, the
-// connection is let go (`handover`), for the window to sign in again with a channel of its own.
+// Commands reach this computer by another program (the desktop client or `ccdt online`) while it is there. Where
+// they have not for a few seconds, the connection is let go (`handover`), to be signed in again with a channel of
+// its own.
 function shared(service) {
   let timer;
   const check = (message) => {
@@ -734,7 +767,18 @@ export function printing(argv) {
   return args;
 }
 
-const AGENT_COMMANDS = { status: statusOf, tell, wait, logs, stop, approve, deny, answer };
+const AGENT_COMMANDS = {
+  status: statusOf,
+  tell,
+  wait,
+  logs,
+  stop,
+  approve,
+  deny,
+  answer,
+  mute,
+  unmute,
+};
 
 // What the commands for programs need of ccdt: a quiet sign-in, and this computer's execution channel kept for a run
 // on it while they wait.
@@ -743,7 +787,7 @@ function agentContext(config, values) {
   // Every connection made, let go of when the command ends however it ends: one left open keeps ccdt running.
   const made = new Set();
   const deviceId = config.device();
-  const online = () => !!values.server && onlineAt(onlinePath(config), values.server);
+  const online = () => !!values.server && carriedHere(config, values.server);
   return {
     here,
     version,
@@ -751,10 +795,10 @@ function agentContext(config, values) {
     err: say,
     newest,
     mine: (session) => sameDirectory(session.projectPath, here),
-    // Away from this computer the run needs nothing of this connection; here it needs a channel, ccdt online's
-    // while that carries it.
+    // Away from this computer the run needs nothing of this connection; here it needs a channel, another
+    // program's while that carries it.
     carried: (session) => (session.device && session.device.id !== deviceId) || online(),
-    // Without `tunnel` a channel is opened as for a terminal: unless ccdt online carries this computer's.
+    // Without `tunnel` a channel is opened as for a terminal: unless another program carries this computer's.
     async connect(tunnel) {
       try {
         const service = await signIn(config, values, true, tunnel);
@@ -772,7 +816,7 @@ function agentContext(config, values) {
       }
       try {
         await service.channel(5000);
-        // Where ccdt online stops carrying it, the connection is let go, to be made again with a channel of its own.
+        // Where the other program stops carrying it, the connection is let go, to be made again with a channel of its own.
         shared(service);
         return service;
       } catch (error) {
@@ -813,9 +857,36 @@ async function commandFor(context, values, command, rest) {
   return await AGENT_COMMANDS[command](context, values, ref);
 }
 
+// The service `ccdt mcp` opens and closes entries for: the one that runs the command here, else the current one; and
+// the other services this computer signs in to.
+function mcpService(config) {
+  return {
+    serverUrl: process.env.CC_DESK_TUNNEL_SERVICE || config.server()?.url,
+    knownServices: () => [
+      ...config.servers.map((server) => server.url),
+      ...config.desktopLogins().map((login) => login.url),
+    ],
+  };
+}
+
 export async function main(argv) {
   const config = new Config();
   useLanguage(config.language);
+  // `ccdt mcp` parses its own flags (such as `-t`, `-e`, `-H`, `--cwd` and anything after `--`) so
+  // upstream command arguments like `npx -y` are never swallowed by top-level `parseArgs`.
+  if (argv[0] === 'mcp') {
+    try {
+      return await mcpCommand(config.paths.desktop, argv.slice(1), {
+        say,
+        out: (text) => process.stdout.write(text),
+        input: process.stdin,
+        ...mcpService(config),
+      });
+    } catch (error) {
+      say(failureText(error));
+      return error.exit ?? 1;
+    }
+  }
   let parsed;
   try {
     parsed = parseArgs({
@@ -868,17 +939,76 @@ export async function main(argv) {
     if (command === 'config') return await configure(config, values, rest);
     if (command === 'logout') return await logout(config, values);
     if (command === 'server') return await chooseServer(config, values);
+    if (command === 'forward')
+      return await forwardCommand(config.paths.desktop, (await target(config, values)).url, rest, {
+        say,
+        out: (text) => process.stdout.write(text),
+        input: process.stdin,
+      });
+    if (command === 'mcp')
+      return await mcpCommand(config.paths.desktop, rest, {
+        say,
+        out: (text) => process.stdout.write(text),
+        input: process.stdin,
+        ...mcpService(config),
+      });
     if (command === 'online') {
       let ended;
       const stop = new Promise((resolve) => (ended = resolve));
       // A terminal closed ends ccdt as it would any program; started with nohup it is not told.
       for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => ended());
-      const code = await stayOnline({
-        connect: (again) => signIn(config, values, again, true),
-        say,
-        stop,
-        mark: (on) => markOnline(onlinePath(config), config.current)(on),
-      });
+      // While it carries this computer's commands it offers the user's forwards too, as the desktop client would,
+      // and offers them again when they change.
+      let latest;
+      const unwatch = watchForwards(config.paths.desktop, () => latest?.bridge.offerForwards());
+      // Resident MCP hub owned by `ccdt online` for its entire run (borrowed by each bridge so reconnects never
+      // tear down stateful upstreams).
+      let mcpLease = null;
+      let stoppingMcp = false;
+      const ensureMcpHub = () => {
+        if (stoppingMcp) return undefined;
+        if (!mcpLease)
+          mcpLease = acquireMcpHub(config.paths.desktop, {
+            eager: true,
+            log: (message) => {
+              log(`[mcp-hub] ${message}`);
+              console.warn(`[mcp-hub] ${message}`);
+            },
+          });
+        return mcpLease.hub;
+      };
+      const releaseMcpHub = async () => {
+        const lease = mcpLease;
+        mcpLease = null;
+        await lease?.release();
+      };
+      let code;
+      try {
+        code = await stayOnline({
+          // The desktop client comes first: while it carries this computer's commands, this one opens no channel.
+          connect: async (again, own) => {
+            const service = await signIn(
+              config,
+              values,
+              again,
+              own || ((url) => !desktopCarries(config.paths.desktop, url)),
+              (url) => offeredFor(config.paths.desktop, url),
+              { base: config.paths.desktop, getHub: ensureMcpHub },
+            );
+            // If desktop resumed carrying the channel while reconnecting, release our hub to avoid duplicate upstreams.
+            if (service.tunnel === false) await releaseMcpHub();
+            return (latest = service);
+          },
+          say,
+          stop,
+          mark: (on) => markOnline(onlinePath(config), config.current)(on),
+          watch: shared,
+        });
+      } finally {
+        stoppingMcp = true;
+        unwatch();
+        await releaseMcpHub();
+      }
       process.exit(code);
     }
     if (command === 'acp') {
@@ -919,6 +1049,7 @@ export async function main(argv) {
                   : session.activeRun.waiting === 'background'
                     ? 'background'
                     : 'running',
+            ...(session.muted ? { muted: true } : {}),
             updated_at: session.updatedAt,
           })),
         )}\n`,

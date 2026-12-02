@@ -547,15 +547,23 @@ test('a session on another computer is listed apart, read, and taken over with a
   await expect(row).toHaveCount(1);
   // The first computer's project is named and removed from here, and that computer shows it, as the service keeps
   // the projects for every computer.
-  const heading = async () =>
-    other.locator('.elsewhere-project').nth(
-      await row.evaluate((element) => {
-        let above = element.previousElementSibling!;
-        while (!above.classList.contains('elsewhere-project'))
-          above = above.previousElementSibling!;
-        return [...document.querySelectorAll('.elsewhere-project')].indexOf(above);
-      }),
-    );
+  // The heading above the row, once this window shows one: a project removed or added in the first window
+  // reaches this one a moment later.
+  const heading = async () => {
+    let index = -1;
+    await expect
+      .poll(
+        async () =>
+          (index = await row.evaluate((element) => {
+            let above = element.previousElementSibling;
+            while (above && !above.classList.contains('elsewhere-project'))
+              above = above.previousElementSibling;
+            return above ? [...document.querySelectorAll('.elsewhere-project')].indexOf(above) : -1;
+          })),
+      )
+      .toBeGreaterThanOrEqual(0);
+    return other.locator('.elsewhere-project').nth(index);
+  };
   await (await heading()).click({ button: 'right' });
   await other.getByRole('menuitem', { name: '修改显示名称', exact: true }).click();
   await other.getByRole('dialog').getByLabel('显示名称').fill('远处改的名字');
@@ -686,6 +694,12 @@ test('usage log: period-independent totals, chart hover, model filter and table'
   await expect(pager).toContainText('/ 3 页');
   await expect(pager).toContainText('共 123 条');
   await expect(page.locator('.usage-log tbody tr')).toHaveCount(50);
+  // A long page scrolls under its heading, which keeps its height rather than letting its title run over the rows.
+  expect(
+    await page
+      .locator('.account-heading')
+      .evaluate((heading) => heading.scrollHeight <= heading.clientHeight),
+  ).toBe(true);
   await expect(pager.getByRole('button', { name: '上一页' })).toBeDisabled();
   await pager.getByRole('button', { name: '下一页' }).click();
   await expect(pager.getByLabel('页码')).toHaveValue('2');

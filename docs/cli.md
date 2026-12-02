@@ -22,6 +22,8 @@ curl -fsSL https://github.com/sun168567/cc-desk-tunnel/releases/latest/download/
 
 脚本从发布页下载这个系统的包，按发布页的 `SHA256SUMS` 校验后，运行包里的安装脚本。Windows 上运行命令的窗口装完就能用 `ccdt`；macOS、Linux 上 `~/.local/bin` 不在 PATH 里时，安装脚本把它写进 shell 的配置文件（zsh 为 `~/.zshrc`，bash 为 `~/.bashrc`，macOS 的 bash 为 `~/.bash_profile`，其他为 `~/.profile`），新开的终端窗口就能用。
 
+安全软件把这一行命令判为可疑脚本时，可以先把脚本下载下来看过再运行，或按下面的[手动安装](#手动安装)，见[杀毒软件与 SmartScreen](troubleshooting.md#杀毒软件与-smartscreen)。
+
 `ccdt` 要与服务端**同一版本**。脚本默认装最新的正式版；服务端是别的版本时，先指定版本再运行，例如：
 
 ```powershell
@@ -98,6 +100,8 @@ ccdt login
 | `ccdt new [标题]` | 新建会话 |
 | `ccdt sessions [--all] [--json]` | 列出这个项目的会话，或全部会话 |
 | `ccdt online` | 不开终端，让这台电脑保持在线（见[保持在线](#保持在线)） |
+| `ccdt forward` | 端口转发：列出、添加、删除、开关（见[端口转发](#端口转发)） |
+| `ccdt mcp` | 管理这台电脑的本机 MCP 服务（见[本机 MCP](#本机-mcp)） |
 | `ccdt -p "任务"` 等 | 供程序和其他 agent 派发任务、跟进、审批（见[供程序和其他 agent 使用](#供程序和其他-agent-使用)） |
 | `ccdt acp` | 作为 ACP agent 运行，供 Zed、JetBrains、acpx 等接入（见 [ACP](#acp)） |
 | `ccdt usage` | 订阅额度的已用比例、重置时间与调用统计 |
@@ -122,7 +126,7 @@ ccdt login
 
 `ccdt online` 不开终端，只让这台电脑在线：登录服务端、启动本机的 SSH 服务和执行通道，然后一直等着，断线自动重连（间隔逐渐拉长，最长一分钟），按 Ctrl+C 结束。它在线期间，你的会话（图形客户端、浏览器或别处的 `ccdt` 里的）都能让 Claude 在这台电脑上执行命令，与图形客户端开着时相同；凭据被拒或版本不一致时它会退出。
 
-它在线时，在这台电脑上打开 `ccdt` 会话不再自己启动 SSH 服务，直接用它的执行通道，所以进入得更快；它中途退出了，打开着的终端在几秒内自动换成自己的通道，Claude Code 照常运行。
+同一台电脑对同一服务端只用一条执行通道，图形客户端优先，其次 `ccdt online`：它们连着时，在这台电脑上打开 `ccdt` 会话不再自己启动 SSH 服务，直接用它们的通道，所以进入得更快；图形客户端开着时 `ccdt online` 也只登录不开通道。持有通道的一方中途退出了，其余的在几秒内自动换成自己的通道，Claude Code 照常运行。
 
 适合没有图形界面的服务器：登录一次后让它在后台运行。
 
@@ -152,6 +156,41 @@ WantedBy=default.target
 # Windows：不留窗口地运行，注销前一直在线
 Start-Process ccdt -ArgumentList online -WindowStyle Hidden
 ```
+
+## 端口转发
+
+让服务器上的程序（包括 Claude）经服务器回环上的端口，访问这台电脑能到达的地址，比如本机的开发服务器或局域网里的数据库。规则保存在这台电脑，与图形客户端设置里的“端口转发”是同一份，按服务端分开；由持有执行通道的程序（图形客户端或 `ccdt online`）登记，随它启停。总开关默认关闭。
+
+```bash
+ccdt forward                                  # 列出规则和总开关
+ccdt forward add 8080 127.0.0.1:3000 web      # 服务器 127.0.0.1:8080 → 本机 127.0.0.1:3000
+ccdt forward on                               # 打开；off 关闭
+ccdt forward remove web                       # 按名称或端口删除
+```
+
+添加和打开要在终端里由人确认，从脚本或经 ssh 调用会被拒绝。Claude 要转发时在服务器上运行 `forward`，由用户在图形客户端的弹窗里同意，见帮助里的“端口转发”。
+
+## 本机 MCP
+
+管理这台电脑上的本机 MCP 服务，配置文件与图形客户端共用同一份（`mcp.json`，一台电脑一份，每项记着给哪些服务端用）。修改后，运行中的图形客户端或 `ccdt online` 会通过文件监视即时重载并上报给服务端，无需重启。
+
+新加的只给当前服务端用：经服务端在这台电脑上运行时是那个服务端（环境变量 `CC_DESK_TUNNEL_SERVICE`），否则是 `ccdt` 当前的服务端。`enable` / `disable` 同样只作用于当前服务端；加 `--all-services` 则作用于所有服务端。没有 `services` 的旧条目对所有服务端开放。命令写法照 `claude mcp`，不要求交互式终端，Claude 可经 SSH 直接在设备上代用户配置。
+
+```bash
+ccdt mcp                                                           # 列出已配置的本机 MCP（运行中一并显示状态，密钥已打码）
+ccdt mcp list --json                                               # 以 JSON 列出（环境变量、请求头与 URL 密钥均打码）
+ccdt mcp get playwright [--json]                                   # 查看一项配置与实时状态
+ccdt mcp add playwright -- npx -y @playwright/mcp@latest           # 添加 stdio MCP（-- 后为命令与参数）
+ccdt mcp add -e DISPLAY=:0 --cwd /work demo -- node server.js      # 带环境变量与工作目录
+ccdt mcp add -t http -H "Authorization: Bearer ${TOKEN}" figma http://127.0.0.1:3845/mcp
+ccdt mcp add-json demo '{"type":"http","url":"http://127.0.0.1:3845/mcp"}'
+ccdt mcp add --all-services figma http://127.0.0.1:3845/mcp        # 给所有服务端用
+ccdt mcp disable playwright                                        # 在当前服务端停用；enable 重新启用
+ccdt mcp disable --all-services playwright                         # 在所有服务端停用
+ccdt mcp remove playwright                                         # 删除（别名 rm）
+```
+
+名称仅允许 ASCII 字母、数字、`-` 和单个 `_`（以字母或数字开头，最长 48 字符，禁止连续 `__`），每台电脑最多 32 个；`${VAR}` 与 `${VAR:-default}` 占位符原样保存，仅在启动上游时于本机展开。
 
 ## 供程序和其他 agent 使用
 

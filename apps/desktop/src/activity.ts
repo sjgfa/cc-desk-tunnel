@@ -76,7 +76,9 @@ export function describe(t: T, tool: Tool, active: boolean) {
       !active && !tool.endedAt && ['requested', 'running', 'approval'].includes(tool.state)
         ? t('session:toolState.syncing')
         : outcomes.includes(tool.state)
-          ? t(`session:toolState.${tool.state}`)
+          ? t(
+              `session:toolState.${tool.state === 'denied' && tool.expired ? 'expired' : tool.state}`,
+            )
           : verbs(t, category)[running ? 'running' : 'done'],
     subject,
     added,

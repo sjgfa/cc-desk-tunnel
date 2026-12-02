@@ -1,5 +1,6 @@
 import {
   BellRing,
+  Blocks,
   Bot,
   Brain,
   CalendarClock,
@@ -15,6 +16,7 @@ import {
   MonitorSmartphone,
   Moon,
   Network,
+  Waypoints,
   NotebookPen,
   Plug,
   Rocket,
@@ -83,6 +85,7 @@ export type Figure =
   | 'map'
   | 'approval'
   | 'remote-approval'
+  | 'safety-approval'
   | 'modes'
   | 'terminal'
   | 'agents'
@@ -92,7 +95,11 @@ export type Figure =
   | 'sync'
   | 'export'
   | 'folders'
-  | 'tasks';
+  | 'tasks'
+  | 'notify'
+  | 'forward'
+  | 'forward-request'
+  | 'mcp';
 export type Article = {
   id: string;
   group: GroupId;
@@ -325,6 +332,8 @@ const shapes: ArticleShape[] = [
       {
         kind: 'list',
         key: 'list1',
+        since: '0.3.23',
+        news: true,
       },
       {
         kind: 'figure',
@@ -335,6 +344,14 @@ const shapes: ArticleShape[] = [
         kind: 'callout',
         key: 'note1',
         tone: 'note',
+        since: '0.3.23',
+        news: true,
+      },
+      {
+        kind: 'figure',
+        name: 'safety-approval',
+        key: 'safety',
+        since: '0.3.23',
       },
       {
         kind: 'callout',
@@ -474,6 +491,56 @@ const shapes: ArticleShape[] = [
     related: ['devices', 'always-online', 'approval'],
   },
   {
+    id: 'forwards',
+    group: 'devices',
+    icon: Waypoints,
+    since: '0.3.23',
+    blocks: [
+      { kind: 'p', key: 'p1' },
+      { kind: 'figure', name: 'forward' },
+      { kind: 'steps', key: 'steps1', targets: [{ settings: 'forwards' }, null, null] },
+      { kind: 'heading', id: 'claude' },
+      { kind: 'p', key: 'p2' },
+      { kind: 'figure', name: 'forward-request' },
+      { kind: 'prompts', key: 'prompts1' },
+      { kind: 'heading', id: 'ccdt' },
+      { kind: 'code', key: 'code1' },
+      { kind: 'p', key: 'p3' },
+      { kind: 'list', key: 'list1' },
+      { kind: 'callout', key: 'note1', tone: 'note' },
+      { kind: 'heading', id: 'mcp' },
+      { kind: 'p', key: 'p4' },
+    ],
+    related: ['mcp', 'remote-ops', 'always-online', 'safety'],
+  },
+  {
+    id: 'mcp',
+    group: 'devices',
+    icon: Blocks,
+    since: '0.3.25',
+    blocks: [
+      { kind: 'p', key: 'p1' },
+      { kind: 'figure', name: 'mcp' },
+      { kind: 'heading', id: 'add' },
+      { kind: 'steps', key: 'steps1', targets: [{ settings: 'mcp' }, null, null] },
+      { kind: 'heading', id: 'claude' },
+      { kind: 'p', key: 'p2' },
+      { kind: 'prompts', key: 'prompts1' },
+      { kind: 'heading', id: 'ccdt' },
+      { kind: 'code', key: 'code1' },
+      { kind: 'p', key: 'p3' },
+      { kind: 'heading', id: 'servers' },
+      { kind: 'p', key: 'p4' },
+      { kind: 'list', key: 'list2' },
+      { kind: 'heading', id: 'status' },
+      { kind: 'list', key: 'list1' },
+      { kind: 'heading', id: 'where' },
+      { kind: 'table', key: 'table1' },
+      { kind: 'callout', key: 'note1', tone: 'note' },
+    ],
+    related: ['forwards', 'devices', 'always-online', 'ccdt'],
+  },
+  {
     id: 'always-online',
     group: 'devices',
     icon: Wifi,
@@ -527,6 +594,8 @@ const shapes: ArticleShape[] = [
       {
         kind: 'list',
         key: 'list1',
+        since: '0.3.23',
+        news: true,
       },
     ],
     related: ['approval', 'devices', 'safety'],
@@ -1202,21 +1271,21 @@ const shapes: ArticleShape[] = [
     group: 'care',
     icon: BellRing,
     blocks: [
-      {
-        kind: 'list',
-        key: 'list1',
-      },
+      { kind: 'list', key: 'list1' },
+      { kind: 'heading', id: 'push', since: '0.3.23' },
+      { kind: 'p', key: 'p1', since: '0.3.23' },
+      { kind: 'heading', id: 'mute', since: '0.3.23', news: true },
+      { kind: 'figure', name: 'notify', since: '0.3.23' },
+      { kind: 'list', key: 'list2', since: '0.3.23' },
+      { kind: 'heading', id: 'quiet-devices', since: '0.3.25', news: true },
+      { kind: 'list', key: 'list3', since: '0.3.25' },
       {
         kind: 'actions',
         key: 'actions1',
-        targets: [
-          {
-            settings: 'notifications',
-          },
-        ],
+        targets: [{ settings: 'notifications' }, { settings: 'plugins' }],
       },
     ],
-    related: ['schedules', 'upgrade'],
+    related: ['plugins', 'schedules', 'upgrade'],
   },
   {
     id: 'upgrade',

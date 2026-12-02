@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
 import { createServer as createHttpServer } from 'node:http';
+import { connect as connectTcp } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,7 +17,7 @@ import { quotas } from '../src/claude.ts';
 import { createProxyServer, upgradeHeld } from '../src/server.ts';
 import { SessionStore } from '../src/store.ts';
 import { serviceVersion } from '../src/updates.ts';
-import { textOf } from '../src/errors.ts';
+import { zhOf } from './fixtures/zh.ts';
 
 const token = 'offline-test-' + randomUUID();
 // One computer unless a test is about several.
@@ -207,6 +209,106 @@ test('a plugin added while the service runs hears of a wait, its end and the end
   assert.equal((await heard('RunEnded')).status, 'completed');
 });
 
+test('plugins hear nothing more of a session muted during its run, nor of one shown in a window in front; a copy is heard', async (t) => {
+  const f = await fixture(t);
+  const client = await f.connect();
+  const other = await f.connect();
+  const sessionId = await f.create(client);
+  const root = join(f.directory, 'plugins', 'heard');
+  mkdirSync(join(root, 'hooks'), { recursive: true });
+  writeFileSync(
+    join(root, 'log.mjs'),
+    "import { appendFileSync, readFileSync } from 'node:fs';\n" +
+      'const event = JSON.parse(readFileSync(0, "utf8"));\n' +
+      'appendFileSync(`${process.env.CLAUDE_PLUGIN_DATA}/heard`, `${event.hook_event_name}\\n`);\n',
+  );
+  const log = [
+    {
+      hooks: [
+        { type: 'command', command: process.execPath, args: ['${CLAUDE_PLUGIN_ROOT}/log.mjs'] },
+      ],
+    },
+  ];
+  writeFileSync(
+    join(root, 'hooks', 'hooks.json'),
+    JSON.stringify({ hooks: { ApprovalRequested: log, WaitResolved: log, RunEnded: log } }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  const heard = () => {
+    try {
+      return readFileSync(join(f.directory, 'plugin-data', 'heard', 'heard'), 'utf8')
+        .split('\n')
+        .filter(Boolean);
+    } catch {
+      return [];
+    }
+  };
+  // Waits for the lines expected, then a moment longer for any that should not come. Commands of events that come
+  // together run at once, so which writes first is not known.
+  const hears = async (expected: string[]) => {
+    for (const deadline = Date.now() + 10_000; Date.now() < deadline;) {
+      if (heard().length >= expected.length) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.deepEqual(heard().toSorted(), expected.toSorted());
+  };
+  const turn = async () => {
+    await client.request({ type: 'message.send', sessionId, text: '等待审批', scenario: 'tool' });
+    const asked = await client.event('approval.requested');
+    assert.ok(asked.type === 'session.event' && asked.event.payload.type === 'approval.requested');
+    return async () => {
+      await client.request({
+        type: 'approval.reply',
+        sessionId,
+        runId: asked.event.runId,
+        approvalId: (asked.event.payload as { approvalId: string }).approvalId,
+        allowed: false,
+      });
+      await client.wait(
+        (message) =>
+          message.type === 'session.event' &&
+          message.event.payload.type === 'run.status' &&
+          message.event.payload.status === 'completed',
+      );
+    };
+  };
+  // Muted while it waits: the wait plugins were told of is told to end, the end of the run is not.
+  let answer = await turn();
+  await hears(['ApprovalRequested']);
+  const muted = await client.request({ type: 'session.mute', sessionId, muted: true });
+  assert.ok(muted.type === 'response' && muted.ok);
+  // Every window is told.
+  await other.wait(
+    (message) =>
+      message.type === 'session.updated' &&
+      message.session.id === sessionId &&
+      message.session.muted === true,
+  );
+  await answer();
+  await hears(['ApprovalRequested', 'WaitResolved']);
+  const fork = await client.request({ type: 'session.fork', sessionId, title: '副本' });
+  assert.ok(fork.type === 'response' && fork.ok && fork.sessionId);
+  assert.equal(f.server.store.get(fork.sessionId).session.muted, undefined);
+  // Heard again, but shown in a window in front of the user.
+  await client.request({ type: 'session.mute', sessionId, muted: false });
+  assert.equal(f.server.store.get(sessionId).session.muted, undefined);
+  await other.request({ type: 'presence', sessionId });
+  answer = await turn();
+  await answer();
+  await hears(['ApprovalRequested', 'WaitResolved']);
+  await other.request({ type: 'presence', sessionId: null });
+  answer = await turn();
+  await answer();
+  await hears([
+    'ApprovalRequested',
+    'WaitResolved',
+    'ApprovalRequested',
+    'WaitResolved',
+    'RunEnded',
+  ]);
+});
+
 test('requires authentication, rejects wrong token/version/origin and accepts health', async (t) => {
   const f = await fixture(t);
   assert.deepEqual(await (await fetch(f.url + '/health')).json(), {
@@ -250,6 +352,24 @@ test('repeated wrong tokens block the address; an outdated client with the right
       .status,
     429,
   );
+});
+
+test('handshakes the WebSocket library refuses give back their places among those not signed in', async (t) => {
+  const f = await fixture(t);
+  // More than one address may hold at once; each is refused by the library, which closes the socket itself.
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const socket = connectTcp(Number(new URL(f.url).port), '127.0.0.1');
+    socket.end(
+      'GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
+        'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: not-a-key\r\n\r\n',
+    );
+    let answer = '';
+    socket.on('data', (chunk) => (answer += chunk));
+    await once(socket, 'close');
+    assert.match(answer, /^HTTP\/1\.1 400/);
+  }
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await f.connect();
 });
 
 test('malformed frames and invalid commands never create sessions', async (t) => {
@@ -447,7 +567,7 @@ test('another computer answers and stops a run; of two answers the first counts,
   assert.ok(first.type === 'response' && first.ok);
   const second = await owner.request({ ...reply, allowed: false });
   assert.ok(second.type === 'response' && !second.ok && second.code === 'approval_answered');
-  assert.match(second.message ?? '', /已经处理过了/);
+  assert.match(zhOf(second.phrase ?? second.message ?? ''), /已经处理过了/);
   const resolved = f.server.store
     .snapshot(sessionId)
     .events.filter((event) => event.payload.type === 'approval.resolved');
@@ -531,7 +651,7 @@ test('a computer that stays away longer than the grace has its run stopped; one 
   const stop = after.events.findLast((event) => event.payload.type === 'run.status')?.payload;
   assert.ok(stop?.type === 'run.status' && stop.status === 'cancelled');
   assert.equal(
-    stop.reason && textOf(stop.reason),
+    stop.reason && zhOf(stop.reason),
     '设备离线超过 0 秒，运行已停止；在途命令结果可能未知。',
   );
 
@@ -1376,7 +1496,7 @@ test('an upgrade is held back only by what is at work, and says what that is', (
     false,
     false,
   );
-  const text = (words: ReturnType<typeof upgradeHeld>) => (words ? textOf(words) : '');
+  const text = (words: ReturnType<typeof upgradeHeld>) => (words ? zhOf(words) : '');
   assert.equal(
     text(held),
     '「在回答」「终端在跑」正在运行。升级会重启服务端并中断它们：等结束后再升级，或选择强行升级。',

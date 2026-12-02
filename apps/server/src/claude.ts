@@ -1,7 +1,12 @@
 import { mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { query, getSessionInfo } from '@anthropic-ai/claude-agent-sdk';
-import type { Query, SDKSessionInfo, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import type {
+  McpHttpServerConfig,
+  Query,
+  SDKSessionInfo,
+  SDKUserMessage,
+} from '@anthropic-ai/claude-agent-sdk';
 import type {
   Effort,
   EventPayload,
@@ -12,6 +17,10 @@ import type {
 import { phrase } from '@cc-desk-tunnel/i18n';
 import { said } from './errors.ts';
 import { sessionPrompt } from './session-prompt.ts';
+import type { SessionMcpPrompt } from './session-prompt.ts';
+import { autoModeRules, withAutoMode } from './auto-mode.ts';
+import type { AutoModeRules } from './auto-mode.ts';
+import type { Confinement } from './confinement.ts';
 import type { Execution } from './device-terms.ts';
 import { ClaudeStream } from './claude-stream.ts';
 import type { SshConnection } from './tunnel.ts';
@@ -21,6 +30,9 @@ import { loginOf, nativeCapabilities, nativeMetrics, Quotas } from './native-con
 import type { NativeInput } from './native-input.ts';
 import { readNativeSettings } from './native-settings.ts';
 import { questionTally } from './question.ts';
+import { removalAsk } from './removal-hook.ts';
+import { countdownOff } from './approval-countdown.ts';
+import { failedInjectedMcps } from './mcp.ts';
 
 // Whether the native session is on record once a run or a terminal let it go, for the clients to offer compacting it.
 // It is recorded last, so that the page of history a client opens the session with holds it.
@@ -59,7 +71,25 @@ export type ClaudeOptions = {
   // The help of CC Desk Tunnel as Markdown (scripts/help-markdown.mjs), where the build put it: the prompt points
   // Claude to it, and it may read it there without asking.
   help?: string;
+  // How the CLI and the plugins are confined where the kernel allows it; `executable` is then the script that
+  // starts the CLI so (see confinement.ts).
+  confinement?: Confinement;
 };
+// The settings the CLI starts with: the provider's file, read here as a confined CLI cannot read it, and for a
+// session the rules that tell auto mode of the user's computers (see auto-mode.ts).
+export function cliSettings(settingsPath: string | undefined, rules?: AutoModeRules) {
+  const settings: Record<string, unknown> = settingsPath
+    ? JSON.parse(readFileSync(settingsPath, 'utf8'))
+    : {};
+  return rules ? withAutoMode(settings, rules) : settingsPath ? settings : undefined;
+}
+
+// Device-local MCP servers coexist with the server's user/project/plugin MCPs (never set strictMcpConfig).
+export function sdkMcpOptions(
+  mcpServers?: Record<string, McpHttpServerConfig>,
+): { mcpServers: Record<string, McpHttpServerConfig> } | Record<string, never> {
+  return mcpServers && Object.keys(mcpServers).length ? { mcpServers } : {};
+}
 export type ClaudeRun = {
   sessionId: string;
   // The session whose Linux directory holds this session's native history; itself unless it is a fork.
@@ -76,19 +106,30 @@ export type ClaudeRun = {
   signal: AbortSignal;
   emit: (event: EventPayload) => void;
   // Asks the user about a tool call. A question Claude asks comes back with the answers chosen, or with how it went
-  // unanswered; Claude's plan with how the user decided on it.
+  // unanswered; Claude's plan with how the user decided on it. A `timed` approval is denied when nobody answers it in
+  // time, or at once when too many have gone unanswered (`expired`, with how many then: approval-countdown.ts).
   approve: (
     toolId: string,
     waiting: 'approval' | 'question' | 'plan',
     why?: { reason?: string; safetyCheck?: boolean },
+    timed?: boolean,
   ) => Promise<{
     allowed: boolean;
     answers?: Record<string, string>;
     unanswered?: Unanswered;
     plan?: PlanDecision;
+    expired?: { times?: number };
   }>;
   // The session's `ssh`, `scp` and `sftp`, which reach the user's computers (see `sessionSsh`).
   ssh?: SshConnection;
+  // Local MCP servers on the session's own computer, forwarded through the device's fixed loopback `Door.mcpPort`.
+  mcpServers?: Record<string, McpHttpServerConfig>;
+  // Maps injected CC MCP server names back to the device's local MCP names for user-facing failure notices.
+  mcpDisplayNames?: Record<string, string>;
+  // Device key + computer name included in the system prompt only when device MCPs are injected.
+  mcpPrompt?: SessionMcpPrompt;
+  // Called on `system.init` with the sorted names of injected device MCPs that reported `failed`.
+  onMcpFailed?: (failed: string[]) => void;
   // Told when Claude has finished its turn and the run goes on only for background tasks, and when it resumes.
   waiting: (background: boolean) => void;
   // Told when a turn ends: the figures so far for the user message the turn answered. A turn that a background task
@@ -109,6 +150,12 @@ export type ClaudeRun = {
     refresh?: (asked?: boolean) => Promise<void>;
     stopTask?: (taskId: string) => Promise<void>;
     backgroundTask?: (toolId: string) => Promise<boolean>;
+    // Puts the session computer's local MCP servers in place of those the run has, as the computer now offers
+    // them; nothing is done when they are the same.
+    setMcpServers?: (
+      servers: Record<string, McpHttpServerConfig>,
+      displayNames: Record<string, string>,
+    ) => Promise<void>;
   };
 };
 export type Unanswered = 'skipped' | 'replied_in_chat';
@@ -192,14 +239,47 @@ export function prepareNativeDirectory(options: ClaudeOptions, dataDir: string, 
 
 // Why the CLI asks about a call: its reason, and whether one of its own safety checks asks. Bypassing permissions
 // it asks about nothing else, so every ask then is one; otherwise the kind of reason says so, though a compound
-// command's ask comes as its subcommands' results (the SDK passes the kind without typing it).
-function asked(context: { decisionReason?: string }, mode: string | undefined) {
+// command's ask comes as its subcommands' results (the SDK passes the kind without typing it). A removal on one of
+// the user's computers that the service has it ask about (`guarded`) stands for the same check there.
+function asked(context: { decisionReason?: string }, mode: string | undefined, guarded = false) {
   const kind = (context as { decisionReasonType?: unknown }).decisionReasonType;
   const reason = context.decisionReason?.trim().slice(0, 4000);
   return {
     ...(reason ? { reason } : {}),
-    ...(kind === 'safetyCheck' || mode === 'bypassPermissions' ? { safetyCheck: true } : {}),
+    ...(guarded || kind === 'safetyCheck' || mode === 'bypassPermissions'
+      ? { safetyCheck: true }
+      : {}),
   };
+}
+
+// The prompts Claude Code times in the auto and bypassPermissions modes are those of its removal checks; the service
+// times the same, and its own that stand for them on the user's computers (`guarded`). An ask rule's prompt waits.
+function timedAsk(
+  context: { decisionReason?: string },
+  mode: string | undefined,
+  guarded: boolean,
+  off: boolean,
+) {
+  if (off || (mode !== 'auto' && mode !== 'bypassPermissions')) return false;
+  const kind = (context as { decisionReasonType?: unknown }).decisionReasonType;
+  return guarded || (kind === 'safetyCheck' && /\brm\b/.test(context.decisionReason ?? ''));
+}
+// What Claude reads of a removal nobody approved in time, in the words Claude Code has for its own.
+function unapproved(flagged: string | undefined, times?: number) {
+  return (
+    'Permission for this command was denied by a safety check, not by the user. The check stops removals that can ' +
+    'delete far more than intended: a system, home or workspace directory, or a target it cannot resolve, such as a ' +
+    'shell variable that, if unset or empty, turns this into `rm -rf /` or `rm -rf /*`. Only a person may approve ' +
+    'such a removal, and no person did (the permission prompt timed out, or none was shown). ' +
+    (times !== undefined
+      ? `The prompt for such removals has already gone unanswered ${times} times in this session, so it was not shown again. `
+      : '') +
+    'The command was NOT run; do not claim it succeeded. Do not work around the check by splitting, scripting, or ' +
+    're-issuing the removal through another tool or shell: the check exists because a removal like this can destroy ' +
+    "the user's data, and getting past it would not make it safe. If the text below suggests a safe rewrite, run that " +
+    'instead; it goes through the same check. Otherwise finish the rest of the task without this removal, tell the ' +
+    `user what you wanted to delete and why, and leave the removal to them. What was flagged: ${flagged ?? 'this command'}`
+  );
 }
 
 export async function runClaude(
@@ -236,6 +316,9 @@ export async function runClaude(
   let settle: ReturnType<typeof setTimeout> | undefined;
   let exiting: ReturnType<typeof setTimeout> | undefined;
   let settled = false;
+  // The calls the service has the CLI ask about: removals on the user's computers (see removal-check.ts).
+  const guarded = new Set<string>();
+  const untimed = countdownOff({ ...process.env, ...options.environment });
   try {
     session = query({
       prompt: run.input.stream(),
@@ -251,7 +334,13 @@ export async function runClaude(
         systemPrompt: {
           type: 'preset',
           preset: 'claude_code',
-          append: sessionPrompt(run.projectPath, run.sessionId, run.execution, options.help),
+          append: sessionPrompt(
+            run.projectPath,
+            run.sessionId,
+            run.execution,
+            options.help,
+            run.mcpPrompt,
+          ),
           snapshot: false,
         },
         ...(options.help ? { additionalDirectories: [options.help] } : {}),
@@ -261,9 +350,31 @@ export async function runClaude(
         // Newer models return no reasoning text unless a summary is asked for; headless runs ignore the
         // showThinkingSummaries setting, so this is the only switch. It follows that setting.
         extraArgs: thinkingShown() ? { 'thinking-display': 'summarized' } : {},
-        settings: options.settingsPath,
+        ...sdkMcpOptions(run.mcpServers),
+        settings: cliSettings(
+          options.settingsPath,
+          autoModeRules(run.projectPath, run.execution, cwd),
+        ),
         settingSources: ['user', 'project', 'local'],
         hooks: {
+          // Claude Code asks about a removal of a drive, a home folder or the project in any permission mode, but sees
+          // none in a command for one of the user's computers, which it hands to `ssh`; this has it ask all the same.
+          PreToolUse: [
+            {
+              matcher: 'Bash|Monitor',
+              hooks: [
+                async (input) => {
+                  try {
+                    const answer = removalAsk(input, run.execution ? run.projectPath : undefined);
+                    if (answer && 'tool_use_id' in input) guarded.add(input.tool_use_id);
+                    return answer ?? {};
+                  } catch {
+                    return {};
+                  }
+                },
+              ],
+            },
+          ],
           UserPromptSubmit: [
             {
               hooks: [
@@ -286,15 +397,17 @@ export async function runClaude(
           const question = name === 'AskUserQuestion';
           // Claude asks to carry out the plan it wrote; the CLI has put the plan in the input.
           const planned = name === 'ExitPlanMode';
-          const { allowed, answers, unanswered, plan } =
+          const mode = mapper.mode ?? run.permissionMode;
+          const removal = guarded.has(context.toolUseID);
+          const why = question || planned ? undefined : asked(context, mode, removal);
+          const { allowed, answers, unanswered, plan, expired } =
             context.signal.aborted || run.signal.aborted
               ? { allowed: false }
               : await run.approve(
                   tool.id,
                   question ? 'question' : planned ? 'plan' : 'approval',
-                  question || planned
-                    ? undefined
-                    : asked(context, mapper.mode ?? run.permissionMode),
+                  why,
+                  !!why && timedAsk(context, mode, removal, untimed),
                 );
           if (question && unanswered) {
             // A CLI that knows of it is told how the question went: the tool's result says so, and Claude reads
@@ -320,11 +433,13 @@ export async function runClaude(
           if (!allowed)
             return {
               behavior: 'deny',
-              message: question
-                ? 'The user declined to answer.'
-                : planned
-                  ? keepPlanning(plan?.feedback)
-                  : 'The user denied or cancelled this request.',
+              message: expired
+                ? unapproved(why?.reason, expired.times)
+                : question
+                  ? 'The user declined to answer.'
+                  : planned
+                    ? keepPlanning(plan?.feedback)
+                    : 'The user denied or cancelled this request.',
             };
           if (planned) return approvedPlan(mapper, name, input, context.toolUseID, plan);
           // The official tool takes the user's choices as `answers`, keyed by question text.
@@ -363,6 +478,23 @@ export async function runClaude(
     const running = session;
     run.controls.stopTask = (taskId) => running.stopTask(taskId);
     run.controls.backgroundTask = (toolId) => running.backgroundTasks(toolId);
+    let mcpKey = JSON.stringify(run.mcpServers ?? {});
+    run.controls.setMcpServers = async (servers, displayNames) => {
+      const key = JSON.stringify(servers);
+      if (key === mcpKey) return;
+      mcpKey = key;
+      run.mcpServers = servers;
+      run.mcpDisplayNames = displayNames;
+      const { errors } = await running.setMcpServers(servers);
+      if (!run.signal.aborted && run.onMcpFailed)
+        run.onMcpFailed(
+          failedInjectedMcps(
+            Object.keys(errors).map((name) => ({ name, status: 'failed' })),
+            servers,
+            displayNames,
+          ),
+        );
+    };
     run.controls.refresh = async (asked) => {
       const payload = await nativeMetrics(running, undefined, {
         quota: quotaOf(login, asked),
@@ -386,6 +518,11 @@ export async function runClaude(
         capabilities = message.capabilities ?? [];
         terminal = message.terminal_slash_commands ?? [];
         offer();
+        if (!run.signal.aborted && run.mcpServers && run.onMcpFailed) {
+          run.onMcpFailed(
+            failedInjectedMcps(message.mcp_servers, run.mcpServers, run.mcpDisplayNames),
+          );
+        }
       }
       if (message.type === 'system' && message.subtype === 'commands_changed') {
         commands = message.commands;
@@ -540,6 +677,7 @@ export async function runClaude(
     run.controls.refresh = undefined;
     run.controls.stopTask = undefined;
     run.controls.backgroundTask = undefined;
+    run.controls.setMcpServers = undefined;
     run.input.close();
     session?.close();
     run.signal.removeEventListener('abort', stop);
@@ -610,7 +748,7 @@ export async function readNativeStatus(
         pathToClaudeCodeExecutable: options.executable,
         ...(saved ? { resume: sessionId } : {}),
         abortController: controller,
-        settings: options.settingsPath,
+        settings: cliSettings(options.settingsPath),
         settingSources: ['user', 'project', 'local'],
         env: { ...cliDefaults, ...globalThis.process.env, ...options.environment },
       },

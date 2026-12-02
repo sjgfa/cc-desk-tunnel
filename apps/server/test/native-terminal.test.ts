@@ -12,13 +12,13 @@ import { nativeContext } from '../src/claude.ts';
 import { SessionStore } from '../src/store.ts';
 import { NativeLogin, parseAccountStatus } from '../src/native-account.ts';
 import { loginExpiryWarnings } from '../src/login-expiry.ts';
-import { textOf } from '../src/errors.ts';
 import type { TerminalSpawner } from '../src/native-terminal.ts';
 import type { Session, TerminalActivity } from '@cc-desk-tunnel/protocol';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { zhOf } from './fixtures/zh.ts';
 
 function fixture(screen?: { detached: () => void }, status?: (activity: TerminalActivity) => void) {
   let onData!: (text: string) => void, onExit!: (event: { exitCode: number }) => void;
@@ -193,9 +193,22 @@ test('a terminal launches the official CLI directly with remote guidance and no 
   assert.ok(args.some((arg) => arg.includes('ssh device-pwsh')));
   assert.ok(args.includes('provider'));
   assert.ok(args.includes('high'));
+  // Without an explicit device MCP config, no `--mcp-config` flag is passed; never pass `--strict-mcp-config`.
+  const promptAt = args.indexOf('--append-system-prompt');
+  const flags = args.filter((_, index) => index !== promptAt + 1);
   assert.ok(
-    !args.some((arg) => arg.includes('bypass') || arg.includes('mcp') || arg.includes('sdk-ts')),
+    !flags.some((arg) => arg.includes('bypass') || arg.includes('mcp') || arg.includes('sdk-ts')),
   );
+  const withMcp = terminalArguments(
+    { executable: '/native/claude' },
+    { id: 's', projectPath: 'D:\\test', permissionMode: 'auto' } as Session,
+    { ...own, mcpConfigPath: '/data/terminals/t1.mcp.json' },
+  );
+  assert.deepEqual(
+    withMcp.slice(withMcp.indexOf('--mcp-config'), withMcp.indexOf('--mcp-config') + 2),
+    ['--mcp-config', '/data/terminals/t1.mcp.json'],
+  );
+  assert.ok(!withMcp.includes('--strict-mcp-config'));
   const mode = (permissionMode: Session['permissionMode']) => {
     const launched = terminalArguments(
       { executable: 'claude' },
@@ -413,13 +426,13 @@ test('a sign-in about to end is told in the conversation once a day, from ten da
   assert.equal(warn(undefined, now), null);
   const soon = warn('2026-11-15T00:00:00Z', now);
   assert.equal(
-    soon && textOf(soon),
+    soon && zhOf(soon),
     'Claude Code 的登录约 5 天后到期（2026-11-15），到期后要在“账号与额度”里重新登录。',
   );
   assert.equal(warn('2026-11-15T00:00:00Z', now + 3_600_000), null, 'once a day');
   const ended = warn('2026-11-09T00:00:00Z', now + 86_400_000);
   assert.equal(
-    ended && textOf(ended),
+    ended && zhOf(ended),
     'Claude Code 的登录可能已经到期（2026-11-09）；如果请求开始失败，请在“账号与额度”里重新登录。',
   );
 });

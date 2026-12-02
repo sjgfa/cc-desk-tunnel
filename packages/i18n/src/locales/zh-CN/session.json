@@ -80,6 +80,7 @@
     "completed": "已完成",
     "cancelled": "已取消",
     "denied": "已拒绝",
+    "expired": "超时已拒绝",
     "failed": "失败",
     "unknown": "结果未知"
   },
@@ -221,7 +222,10 @@
     "safety": "Claude Code 安全拦截",
     "evenBypassing": "绕过时也提醒",
     "deny": "拒绝",
-    "allow": "允许"
+    "allow": "允许",
+    "countdown": "{{time}} 后自动拒绝",
+    "hold": "继续等",
+    "holdHint": "停止倒计时，等你来决定"
   },
   "message": {
     "terminalHint": "在终端里问的，随终端的进展记入这个会话",
@@ -455,6 +459,7 @@
   },
   "elsewhere": {
     "beside": "连接{{names, series}}里也有会话在这个文件夹运行，两边同时改动文件可能互相覆盖。",
+    "close": "关闭提醒",
     "remote": "这个会话在设备“{{device}}”上，项目目录是 <code>{{path}}</code>。在这里的对话、审批和停止都作用于那台电脑，命令也在那里执行。",
     "offline": "这个会话在设备“{{device}}”上，项目目录是 <code>{{path}}</code>。那台电脑不在线，这里只能查看，它上线后可以直接操作。",
     "notConnected": "设备“{{device}}”未连接，当前只能查看会话。",
