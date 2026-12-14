@@ -1,8 +1,12 @@
-import { basename } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { hostname } from 'node:os';
+import { lstatSync, mkdirSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { TaskList, terminalStatuses } from '@cc-desk-tunnel/protocol';
-import { Follow, catchUp, findSession } from './agent.mjs';
+import { fileURLToPath } from 'node:url';
+import { MESSAGE_LIMIT, TaskList, terminalStatuses, toolPictures } from '@cc-desk-tunnel/protocol';
+import { AcpMcps } from './acp-mcp.mjs';
+import { Follow, catchUp, findSession, questionsOf } from './agent.mjs';
 import { t } from './i18n.mjs';
 
 // `ccdt acp`: Claude Code on the service as an agent of the Agent Client Protocol (agentclientprotocol.com), over
@@ -135,22 +139,278 @@ function toolCall(name, input) {
 }
 const text = (words) => ({ type: 'text', text: words });
 
+// Pictures have no file on this computer yet, nor does what makes a prompt longer than a message may be: like the
+// desktop client's clipboard paste, they are written into ccdt's own `pasted` folder and quoted in the message so Claude
+// reads them through the execution channel (and the desktop client shows pictures as thumbnails, other files as paths
+// to open); a week later they are removed on the next save. The image types are those Claude Code's Read takes as
+// pictures; the desktop client saves its pastes the same way (image:save in apps/desktop/electron/main.cjs).
+const IMAGE_TYPES = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+};
+// The largest file written, a picture or text.
+export const PASTED_LIMIT = 20 << 20;
+const IMAGE_MAX_BASE64 = Math.ceil(PASTED_LIMIT / 3) * 4;
+const PASTED_TTL_MS = 7 * 24 * 3600 * 1000;
+
+const mimeOf = (value) =>
+  String(value ?? '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+
+function decodeImage(data, mimeType) {
+  const type = mimeOf(mimeType);
+  const extension = IMAGE_TYPES[type];
+  if (!extension)
+    throw Object.assign(new Error(t('cli:acp.badImageType', { type: type || '?' })), {
+      code: -32602,
+    });
+  const encoded = typeof data === 'string' ? data.replace(/\s+/g, '') : '';
+  if (!encoded) throw Object.assign(new Error(t('cli:acp.emptyImage')), { code: -32602 });
+  if (encoded.length > IMAGE_MAX_BASE64)
+    throw Object.assign(new Error(t('cli:acp.imageTooLarge')), { code: -32602 });
+  // Node decodes whatever it can of any text; what decodes and encodes back the same is base64.
+  const bytes = Buffer.from(encoded, 'base64');
+  if (bytes.toString('base64').replace(/=+$/, '') !== encoded.replace(/=+$/, ''))
+    throw Object.assign(new Error(t('cli:acp.badImage')), { code: -32602 });
+  if (bytes.length > PASTED_LIMIT)
+    throw Object.assign(new Error(t('cli:acp.imageTooLarge')), { code: -32602 });
+  return { bytes, extension };
+}
+
+function localImageUri(uri) {
+  if (typeof uri !== 'string' || !/^file:/i.test(uri)) return null;
+  try {
+    const file = fileURLToPath(uri);
+    if (!file || /["\r\n\0]/.test(file)) return null;
+    return file;
+  } catch {
+    return null;
+  }
+}
+
+// `name` ends the file's name, the extension with it: a picture's type, or the name of the file a text came from.
+function writePasted(directory, data, name) {
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+  const target = join(directory, `${stamp}-${randomUUID().slice(0, 6)}${name}`);
+  writeFileSync(target, data, { mode: 0o600, flag: 'wx' });
+  return target;
+}
+
+// The name of the file an embedded text came from, kept in the name of its copy so that what it is shows, its
+// extension too; `.txt` where the address names none.
+function resourceName(uri) {
+  let last = '';
+  try {
+    last = decodeURIComponent(new URL(uri).pathname.split('/').filter(Boolean).at(-1) ?? '');
+  } catch {}
+  const name = last.replace(/[^\p{L}\p{N}._-]+/gu, '_').slice(-60);
+  return /\.[A-Za-z0-9]{1,10}$/.test(name) ? `-${name}` : `-${name || 'prompt'}.txt`;
+}
+const tooLarge = () => Object.assign(new Error(t('cli:acp.promptTooLarge')), { code: -32602 });
+
+export function clearPastedImages(directory, now = Date.now()) {
+  const cutoff = now - PASTED_TTL_MS;
+  let names;
+  try {
+    names = readdirSync(directory);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const file = join(directory, name);
+    try {
+      const info = lstatSync(file);
+      if (info.isFile() && info.mtimeMs < cutoff) unlinkSync(file);
+    } catch {
+      // Another ccdt process may have removed it meanwhile.
+    }
+  }
+}
+
+// Tool output that holds pictures (Read on an image, a screenshot from MCP) becomes ACP image blocks instead of
+// raw JSON text.
+function toolResultContent(output) {
+  if (!output) return undefined;
+  const pictures = toolPictures(output);
+  if (!pictures) return [{ type: 'content', content: text(output.slice(0, 20000)) }];
+  return [
+    ...(pictures.text ? [{ type: 'content', content: text(pictures.text.slice(0, 20000)) }] : []),
+    ...pictures.pictures.map((picture) => ({
+      type: 'content',
+      content: { type: 'image', mimeType: picture.type, data: picture.data },
+    })),
+  ];
+}
+
+// Whether a prompt holds a picture, which becomes a file on this computer.
+const pictured = (blocks) =>
+  Array.isArray(blocks) &&
+  blocks.some(
+    (block) =>
+      block?.type === 'image' ||
+      (block?.type === 'resource' &&
+        typeof block.resource?.blob === 'string' &&
+        mimeOf(block.resource.mimeType).startsWith('image/')),
+  );
+
 // What a prompt's content blocks say, as one message: text as it is, a file referred to by its address, an embedded
-// one with its text.
-export function promptText(blocks = []) {
-  return blocks
-    .map((block) =>
-      block.type === 'text'
-        ? block.text
-        : block.type === 'resource_link'
-          ? `@${block.uri}`
-          : block.type === 'resource' && typeof block.resource?.text === 'string'
-            ? `@${block.resource.uri}\n\`\`\`\n${block.resource.text}\n\`\`\``
-            : '',
-    )
-    .filter(Boolean)
-    .join('\n')
-    .trim();
+// one with its text, and a picture as its quoted path on this computer (written when given as base64 data), with
+// `where` after it: on which computer, for a session on another. Every image block is validated before any file is
+// written so a rejected prompt leaves nothing on disk.
+// A message holds MESSAGE_LIMIT characters at most. Beyond it, with `saveText`, the files an editor embeds are written
+// on this computer and quoted the same way, as their own files: what the user wrote stays in the message. Where that
+// alone is still too long, the whole of it is, and the message says where.
+export function promptText(blocks = [], { saveImage, saveText, where = '' } = {}) {
+  const list = Array.isArray(blocks) ? blocks : [];
+  const parts = [];
+  for (const block of list) {
+    if (!block || typeof block !== 'object') continue;
+    if (block.type === 'text') {
+      if (typeof block.text === 'string' && block.text)
+        parts.push({ kind: 'text', value: block.text });
+    } else if (block.type === 'resource_link') {
+      if (typeof block.uri === 'string' && block.uri)
+        parts.push({ kind: 'text', value: `@${block.uri}` });
+    } else if (block.type === 'resource' && typeof block.resource?.text === 'string') {
+      parts.push({
+        kind: 'resource',
+        uri: String(block.resource.uri ?? ''),
+        text: block.resource.text,
+      });
+    } else if (block.type === 'image') {
+      if (typeof block.data === 'string' && block.data.trim())
+        parts.push({ kind: 'image', ...decodeImage(block.data, block.mimeType) });
+      else {
+        const local = localImageUri(block.uri);
+        if (local) parts.push({ kind: 'text', value: `"${local}"${where}` });
+        else decodeImage(block.data, block.mimeType);
+      }
+    } else if (
+      block.type === 'resource' &&
+      typeof block.resource?.blob === 'string' &&
+      mimeOf(block.resource.mimeType).startsWith('image/')
+    ) {
+      if (block.resource.blob.trim())
+        parts.push({ kind: 'image', ...decodeImage(block.resource.blob, block.resource.mimeType) });
+      else {
+        const local = localImageUri(block.resource.uri);
+        if (local) parts.push({ kind: 'text', value: `"${local}"${where}` });
+        else decodeImage(block.resource.blob, block.resource.mimeType);
+      }
+    }
+  }
+  const saved = (data, name) => {
+    if (Buffer.byteLength(data) > PASTED_LIMIT) throw tooLarge();
+    return `"${saveText(data, name)}"${where}`;
+  };
+  const words = (spill) =>
+    parts
+      .map((part) => {
+        if (part.kind === 'text') return part.value;
+        if (part.kind === 'resource')
+          return spill
+            ? t('cli:acp.resourceFile', {
+                uri: part.uri,
+                file: saved(part.text, resourceName(part.uri)),
+              })
+            : `@${part.uri}\n\`\`\`\n${part.text}\n\`\`\``;
+        if (typeof saveImage !== 'function')
+          throw Object.assign(new Error(t('cli:acp.badImage')), { code: -32603 });
+        // Written once: what is written stands for the picture from then on.
+        Object.assign(part, {
+          kind: 'text',
+          value: `"${saveImage(part.bytes, part.extension)}"${where}`,
+        });
+        return part.value;
+      })
+      .filter(Boolean)
+      .join('\n')
+      .trim();
+  const whole = words(false);
+  if (whole.length <= MESSAGE_LIMIT || typeof saveText !== 'function') return whole;
+  const kept = words(true);
+  if (kept.length <= MESSAGE_LIMIT) return kept;
+  return t('cli:acp.promptFile', { file: saved(kept, '.txt') });
+}
+
+// About how long a prompt's message is before any of it is written to a file, at most a little more: whether it may
+// need to be.
+export function promptLength(blocks = []) {
+  let length = 0;
+  for (const block of Array.isArray(blocks) ? blocks : []) {
+    if (block?.type === 'text' && typeof block.text === 'string') length += block.text.length + 1;
+    else if (block?.type === 'resource_link' && typeof block.uri === 'string')
+      length += block.uri.length + 2;
+    else if (block?.type === 'resource' && typeof block.resource?.text === 'string')
+      length += String(block.resource.uri ?? '').length + block.resource.text.length + 10;
+  }
+  return length;
+}
+
+// What the service takes for a question and its answer (`approval.reply`).
+const QUESTION_LIMIT = 2000;
+const ANSWER_LIMIT = 4000;
+
+// Claude's questions as an ACP form: a field each, one choice, several, or words of the user's own where Claude gave
+// no options. None where the answers could not be told apart by question, as the service keys them.
+function questionForm(questions) {
+  const texts = questions.map((item) => item.question);
+  if (
+    !texts.length ||
+    texts.some((question) => !question.trim() || question.length > QUESTION_LIMIT) ||
+    new Set(texts).size < texts.length
+  )
+    return undefined;
+  const one = questions.length === 1;
+  const fields = questions.map((item, index) => {
+    const choices = [...new Map(item.options.map((option) => [option.label, option])).values()].map(
+      ({ label, description }) => ({
+        const: label,
+        title: label,
+        ...(description ? { description } : {}),
+      }),
+    );
+    const field = {
+      title: item.header || t('cli:acp.question', { number: index + 1 }),
+      ...(one ? {} : { description: item.question }),
+    };
+    return [
+      `q${index}`,
+      !choices.length
+        ? { type: 'string', ...field, minLength: 1, maxLength: ANSWER_LIMIT }
+        : item.multiSelect
+          ? { type: 'array', ...field, minItems: 1, items: { anyOf: choices } }
+          : { type: 'string', ...field, oneOf: choices },
+    ];
+  });
+  return {
+    message: one ? texts[0] : t('cli:acp.questions', { number: texts.length }),
+    requestedSchema: {
+      type: 'object',
+      properties: Object.fromEntries(fields),
+      required: fields.map(([key]) => key),
+    },
+  };
+}
+
+// The form as filled in, as the answers Claude reads, keyed by question; several choices are joined with commas, as
+// `ccdt answer` takes them. None where any is missing or more than the service takes.
+function answersOf(questions, content) {
+  if (!content || typeof content !== 'object') return undefined;
+  const answers = questions.map((item, index) => {
+    const value = content[`q${index}`];
+    return [item.question, Array.isArray(value) ? value.join(', ') : value];
+  });
+  return answers.every(
+    ([, answer]) => typeof answer === 'string' && answer.trim() && answer.length <= ANSWER_LIMIT,
+  )
+    ? Object.fromEntries(answers)
+    : undefined;
 }
 
 export async function serveAcp(context, { input = process.stdin, output = process.stdout } = {}) {
@@ -158,10 +418,14 @@ export async function serveAcp(context, { input = process.stdin, output = proces
   let connecting;
   // The ACP sessions served, by the service's session ID which is their ID too.
   const sessions = new Map();
+  const mcps = new AcpMcps(context);
   const asked = new Map();
   // The account's models as Claude Code last gave them in any session served, for the sessions made after.
   let models = [];
+  let canElicitForm = false;
   let nextId = 1;
+  const { pastedDir } = context;
+  let cleanedPasted = false;
   const write = (message) => output.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
   const notify = (sessionId, update) =>
     write({ method: 'session/update', params: { sessionId, update } });
@@ -184,16 +448,24 @@ export async function serveAcp(context, { input = process.stdin, output = proces
         if (service === made) service = undefined;
       });
       service = made;
+      await mcps.sync(made);
       return made;
     })().finally(() => (connecting = undefined));
     const made = await connecting;
     return session ? await kept(made, session) : made;
   }
   async function kept(made, session) {
-    const after = await context.keep(made, session);
+    return adopted(made, await context.keep(made, session));
+  }
+  // This computer's execution channel open, for Claude to reach it from a session on another computer.
+  async function reached(made) {
+    return adopted(made, await context.reach(made));
+  }
+  async function adopted(made, after) {
     if (after !== made) {
       after.on('message', route);
       service = after;
+      await mcps.sync(after);
     }
     return after;
   }
@@ -201,10 +473,18 @@ export async function serveAcp(context, { input = process.stdin, output = proces
   // What the service says of a session, passed on as ACP updates.
   function route(message) {
     const id = message.sessionId ?? message.event?.sessionId ?? message.session?.id;
+    if (
+      message.type === 'session.deleted' ||
+      (message.type === 'session.updated' && message.session.device?.id === service?.serverDeviceId)
+    ) {
+      if (message.type === 'session.deleted') sessions.delete(id);
+      void mcps.close(id).catch(() => {});
+    }
     const served = id && sessions.get(id);
     if (!served) return;
     if (message.type === 'session.fragment') {
       const payload = message.payload;
+      if (payload.type === 'text.delta' || payload.type === 'thinking.delta') served.spoke = true;
       if (payload.type === 'text.delta') {
         served.streamed.add(payload.messageId);
         notify(id, {
@@ -250,6 +530,8 @@ export async function serveAcp(context, { input = process.stdin, output = proces
   // none of it streamed, as when it is replayed or arrived while the connection was being made again.
   function translate(served, payload, live) {
     const id = served.id;
+    if (live && ['text.delta', 'thinking.delta', 'tool.requested'].includes(payload.type))
+      served.spoke = true;
     // Claude Code's task list is ACP's plan, given whole each time it changes.
     if (served.tasks.apply(payload))
       notify(id, {
@@ -296,16 +578,16 @@ export async function serveAcp(context, { input = process.stdin, output = proces
         });
         break;
       }
-      case 'tool.result':
+      case 'tool.result': {
+        const content = toolResultContent(payload.output);
         notify(id, {
           sessionUpdate: 'tool_call_update',
           toolCallId: payload.toolId,
           status: payload.status === 'completed' ? 'completed' : 'failed',
-          ...(payload.output
-            ? { content: [{ type: 'content', content: text(payload.output.slice(0, 20000)) }] }
-            : {}),
+          ...(content ? { content } : {}),
         });
         break;
+      }
       case 'approval.requested':
         if (live) void permission(served, payload.approvalId);
         break;
@@ -321,6 +603,26 @@ export async function serveAcp(context, { input = process.stdin, output = proces
       case 'native.title':
         notify(id, { sessionUpdate: 'session_info_update', title: payload.title });
         break;
+      // How full the context is, as measured after a turn: ACP's usage update, which the client shows. A loaded
+      // session's replay gives the last measure too.
+      case 'native.metrics':
+        if (payload.usage?.costUsd != null) served.spent = payload.usage.costUsd;
+        if (payload.context) {
+          served.context = {
+            used: Math.round(payload.context.usedTokens),
+            size: Math.round(payload.context.windowTokens),
+          };
+          measured(served);
+        }
+        break;
+      // What the prompt cost, which the service counts a moment after the turn ends; the last figures for it are the
+      // current ones.
+      case 'turn.stats':
+        if (payload.messageId && payload.messageId === served.counting) {
+          served.stats = payload;
+          served.counted?.();
+        }
+        break;
       case 'run.error':
         notify(id, {
           sessionUpdate: 'agent_message_chunk',
@@ -330,25 +632,63 @@ export async function serveAcp(context, { input = process.stdin, output = proces
     }
   }
 
-  // Claude waits on a tool or its plan: the client is asked. A question has no ACP form: it is said as text and the
-  // turn ends, and the next prompt is the answer, as a message written in the chat is.
+  // Claude waits on a tool, a question, or its plan: the client is asked. A question is a form where the client fills
+  // one in (ACP's elicitation); elsewhere, or where it cannot be one, it is said as text and the turn ends, and the next
+  // prompt is the answer, as a message written in the chat is.
   async function permission(served, approvalId) {
     const approval = served.follow.pending();
     if (!approval || approval.approvalId !== approvalId) return;
     if (approval.kind === 'question') {
-      served.question = true;
-      notify(served.id, {
-        sessionUpdate: 'agent_message_chunk',
-        content: text(
-          `\n\n${approval.questions
-            .map(
-              (item, index) =>
-                `${index + 1}. ${item.question}${item.options.length ? t('cli:acp.options', { options: item.options.join(' / ') }) : ''}`,
-            )
-            .join('\n')}\n\n${t('cli:acp.replyToAnswer')}`,
-        ),
-      });
-      served.wake?.();
+      const questions = questionsOf(served.follow.tools.get(approval.toolId)?.input);
+      const form = canElicitForm ? questionForm(questions) : undefined;
+      let filled;
+      if (form)
+        try {
+          filled = await ask('elicitation/create', {
+            sessionId: served.id,
+            toolCallId: approval.toolId,
+            mode: 'form',
+            ...form,
+            // Clients that know this extension also offer an answer of the user's own.
+            _meta: { 'cognition.ai/allowOther': true },
+          });
+        } catch {}
+      // Answered meanwhile in a window, or the turn cancelled: nothing is sent.
+      if (
+        form &&
+        (!served.follow.approvals.has(approvalId) || served.cancelledRunId === approval.runId)
+      )
+        return;
+      const answers =
+        filled?.action === 'accept' ? answersOf(questions, filled.content) : undefined;
+      if (!filled || (filled.action === 'accept' && !answers)) {
+        served.question = true;
+        notify(served.id, {
+          sessionUpdate: 'agent_message_chunk',
+          content: text(
+            `\n\n${approval.questions
+              .map(
+                (item, index) =>
+                  `${index + 1}. ${item.question}${item.options.length ? t('cli:acp.options', { options: item.options.join(' / ') }) : ''}`,
+              )
+              .join('\n')}\n\n${t('cli:acp.replyToAnswer')}`,
+          ),
+        });
+        served.wake?.();
+        return;
+      }
+      await (
+        await connected()
+      )
+        .request({
+          type: 'approval.reply',
+          sessionId: served.id,
+          runId: approval.runId,
+          approvalId,
+          allowed: !!answers,
+          ...(answers ? { answers } : {}),
+        })
+        .catch((error) => context.err(t('cli:acp.replyFailed', { reason: error.message })));
       return;
     }
     const plan = approval.kind === 'plan';
@@ -415,14 +755,20 @@ export async function serveAcp(context, { input = process.stdin, output = proces
       effort: session.effort ?? null,
       // Told to the client: before it has the session's ID, nothing is said of it.
       open: false,
+      // The message whose figures are awaited, and those figures; what the session has cost, as a usage update says.
+      counting: undefined,
+      stats: undefined,
+      spoke: false,
+      // What the CLI last said the session has cost, and what it said before the prompt.
+      spent: undefined,
+      spentBefore: undefined,
+      context: undefined,
+      cost: undefined,
+      measure: undefined,
     };
     sessions.set(session.id, entry);
     return entry;
   }
-  const ignored = (servers) => {
-    if (servers?.length)
-      context.err(t('cli:acp.mcpIgnored', { names: servers.map((server) => server.name) }));
-  };
 
   // A choice made in the client, kept by the service for the session's next turns as a window's is. `answered`: the
   // client gets the options back in the answer to its request, not in an update besides.
@@ -445,27 +791,33 @@ export async function serveAcp(context, { input = process.stdin, output = proces
   }
 
   const methods = {
-    initialize: () => ({
-      protocolVersion: ACP_VERSION,
-      agentCapabilities: {
-        loadSession: true,
-        promptCapabilities: { image: false, audio: false, embeddedContext: true },
-        mcpCapabilities: { http: false, sse: false },
-        sessionCapabilities: { close: {} },
-      },
-      authMethods: [],
-      agentInfo: { name: 'ccdt', title: 'CC Desk Tunnel', version: context.version },
-    }),
+    initialize: (params) => {
+      canElicitForm = Boolean(params?.clientCapabilities?.elicitation?.form);
+      return {
+        protocolVersion: ACP_VERSION,
+        agentCapabilities: {
+          loadSession: true,
+          promptCapabilities: { image: true, audio: false, embeddedContext: true },
+          mcpCapabilities: { http: true, sse: true },
+          sessionCapabilities: { close: {} },
+        },
+        authMethods: [],
+        agentInfo: { name: 'ccdt', title: 'CC Desk Tunnel', version: context.version },
+      };
+    },
     async 'session/new'({ cwd, mcpServers }) {
-      ignored(mcpServers);
-      const made = await connected();
+      let made = await connected();
       const response = await made.request({
         type: 'session.create',
         title: (basename(cwd) || cwd).slice(0, 120),
+        // The folder's name stands in until Claude Code gives the session a title.
+        autoTitle: true,
         projectPath: cwd,
       });
       const session = made.sessions.get(response.sessionId) ?? { id: response.sessionId };
-      await kept(made, session);
+      made = await kept(made, session);
+      if (mcpServers !== undefined && (!Array.isArray(mcpServers) || mcpServers.length))
+        await mcps.replace(made, session, mcpServers, cwd);
       const entry = serve(session);
       // The models are what Claude Code says it offers. A new session holds them as Claude Code last gave them in
       // any session; failing that they are read once, for the first session, as the desktop client reads them. A run
@@ -487,21 +839,25 @@ export async function serveAcp(context, { input = process.stdin, output = proces
       };
     },
     // The newest page of its history is replayed; what is earlier stays in the windows.
-    async 'session/load'({ sessionId, mcpServers }) {
-      ignored(mcpServers);
-      const made = await connected();
+    async 'session/load'({ sessionId, mcpServers = [], cwd }) {
+      let made = await connected();
       const session = findSession([...made.sessions.values()], sessionId);
+      if (mcpServers?.length && mcps.supports(made, session)) made = await reached(made);
       const entry = serve(session);
       const snapshot = await catchUp(made, entry.follow, (event, live) =>
         translate(entry, event.payload, live),
       );
       if (snapshot?.session) chosen(entry, snapshot.session);
+      if (sessions.get(session.id) === entry)
+        await mcps.replace(made, session, mcpServers, cwd ?? context.here);
       entry.open = true;
+      if (made.adapter === 'claude-code') void costed(entry);
       return { modes: modes(entry.mode), configOptions: options(entry) };
     },
     // The client is done with the session here; it stays on the service, as every session does.
-    'session/close'({ sessionId }) {
+    async 'session/close'({ sessionId }) {
       sessions.delete(sessionId);
+      await mcps.close(sessionId);
       return {};
     },
     async 'session/set_mode'({ sessionId, modeId }) {
@@ -531,23 +887,141 @@ export async function serveAcp(context, { input = process.stdin, output = proces
     },
     async 'session/prompt'({ sessionId, prompt }) {
       const entry = served(sessionId);
-      const words = promptText(prompt);
-      if (!words) throw Object.assign(new Error(t('cli:acp.noText')), { code: -32602 });
       let made = await connected();
-      made = await kept(made, made.sessions.get(sessionId) ?? { id: sessionId });
+      // A terminal of ccdt the session is open in gets the prompt as if typed there; its turn is followed from what the
+      // terminal does next, as its CLI records the turn only as it ends.
+      const run = made.sessions.get(sessionId)?.activeRun;
+      const terminal = run?.surface === 'terminal' ? run : undefined;
+      if (!terminal) made = await kept(made, made.sessions.get(sessionId) ?? { id: sessionId });
+      // Pictures, and what a message has no room for, become files on this computer. A session on another computer, or
+      // the server's, says which computer they are on, and Claude reaches this one by its name, as any of the user's
+      // computers that is online.
+      const device = made.sessions.get(sessionId)?.device;
+      const away = Boolean(device && device.id !== made.deviceId);
+      let where = '';
+      const reachHere = async () => {
+        if (!away || where) return;
+        made = await reached(made);
+        const name = made.devices.find((item) => item.id === made.deviceId)?.name ?? hostname();
+        where = t('cli:acp.fileOn', { name });
+      };
+      if (pictured(prompt) || promptLength(prompt) > MESSAGE_LIMIT) await reachHere();
+      const written = [];
+      const savePasted = (data, name) => {
+        if (!cleanedPasted) {
+          cleanedPasted = true;
+          clearPastedImages(pastedDir);
+        }
+        const file = writePasted(pastedDir, data, name);
+        written.push(file);
+        return file;
+      };
+      let words;
+      try {
+        words = promptText(prompt, {
+          where,
+          saveImage: (bytes, extension) => savePasted(bytes, `.${extension}`),
+          saveText: savePasted,
+        });
+        if (!words) throw Object.assign(new Error(t('cli:acp.noText')), { code: -32602 });
+      } catch (error) {
+        for (const file of written)
+          try {
+            unlinkSync(file);
+          } catch {}
+        throw error;
+      }
       entry.question = false;
+      entry.cancelledRunId = undefined;
+      entry.stats = undefined;
+      entry.spoke = false;
+      entry.spentBefore = entry.spent;
       // The message's events may come before the answer to it: what is followed begins at it from the start. What was
       // learnt of the session's tools and approvals stays.
       const messageId = randomUUID();
-      entry.follow = Object.assign(new Follow(sessionId, messageId), {
+      entry.counting = terminal ? undefined : messageId;
+      entry.follow = Object.assign(new Follow(sessionId, terminal ? undefined : messageId), {
         tools: entry.follow.tools,
         approvals: entry.follow.approvals,
         seen: entry.follow.seen,
       });
-      await made.request({ type: 'message.send', sessionId, text: words, requestId: messageId });
-      return { stopReason: await turn(entry) };
+      await made.request(
+        terminal
+          ? {
+              type: 'terminal.send',
+              sessionId,
+              terminalId: terminal.id,
+              text: words,
+              requestId: messageId,
+            }
+          : { type: 'message.send', sessionId, text: words, requestId: messageId },
+      );
+      const stopReason = await turn(entry);
+      const usage = stopReason === 'end_turn' ? await counted(entry) : undefined;
+      entry.counting = undefined;
+      return usage ? { stopReason, usage } : { stopReason };
     },
   };
+
+  // The tokens of a turn that ended, as ACP's prompt response carries them: input apart from the cache read and the
+  // cache written, as the API counts them; the total is all four. The service counts a turn once the CLI has reported
+  // its model requests, a moment after it ends, so the answer waits for that a while. A terminal's turn, one ended on a
+  // question Claude still waits on, one with no model request, or a simulated service, has no figures to wait for. What
+  // the CLI says the session has cost grows with every request it prices: a turn after which it is the same, as after
+  // `/cost`, made none.
+  async function counted(entry) {
+    if (!entry.counting || entry.question || !entry.spoke || service?.adapter !== 'claude-code')
+      return undefined;
+    const madeNone = entry.spentBefore > 0 && entry.spent === entry.spentBefore;
+    if (!entry.stats && !madeNone)
+      await new Promise((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          entry.counted = undefined;
+          resolve();
+        };
+        const timer = setTimeout(done, context.statsWaitMs ?? 5000);
+        entry.counted = done;
+      });
+    const stats = entry.stats;
+    if (!stats) return undefined;
+    void costed(entry);
+    const tokens = {
+      inputTokens: Math.round(stats.inputTokens),
+      outputTokens: Math.round(stats.outputTokens),
+      cachedReadTokens: Math.round(stats.cacheReadTokens),
+      cachedWriteTokens: Math.round(stats.cacheCreationTokens),
+    };
+    return {
+      ...tokens,
+      totalTokens: Object.values(tokens).reduce((sum, value) => sum + value, 0),
+    };
+  }
+  // What the session has cost so far, the CLI's estimate at API prices as the service's call log sums it: given with
+  // how full the context is, as ACP's usage update carries both.
+  async function costed(entry) {
+    try {
+      const stats = await service.request({ type: 'session.stats', sessionId: entry.id });
+      entry.cost = Math.round(stats.costUsd * 1e6) / 1e6;
+      if (entry.context) measured(entry);
+    } catch {
+      // The connection went: the next turn tells it.
+    }
+  }
+
+  // How full the context is and what the session has cost, told when either changes: the service measures a turn more
+  // than once.
+  function measured(entry) {
+    const update = {
+      sessionUpdate: 'usage_update',
+      ...entry.context,
+      ...(entry.cost === undefined ? {} : { cost: { amount: entry.cost, currency: 'USD' } }),
+    };
+    const told = JSON.stringify(update);
+    if (told === entry.measure) return;
+    entry.measure = told;
+    notify(entry.id, update);
+  }
 
   // Until the turn ends, Claude waits on a question, or the connection is lost and made again.
   async function turn(entry) {
@@ -568,6 +1042,8 @@ export async function serveAcp(context, { input = process.stdin, output = proces
           );
         if (terminalStatuses.has(status.status) || status.waiting === 'background')
           return 'end_turn';
+        // A terminal's turn is over, or it waits for a choice made in that terminal.
+        if (status.surface === 'terminal' && status.activity !== 'working') return 'end_turn';
       }
       await new Promise((resolve) => {
         const done = () => {
@@ -607,10 +1083,12 @@ export async function serveAcp(context, { input = process.stdin, output = proces
     if (message.method === 'session/cancel') {
       const entry = sessions.get(message.params?.sessionId);
       const run = entry && service?.sessions.get(entry.id)?.activeRun;
-      if (run)
+      if (run) {
+        entry.cancelledRunId = run.id;
         await service
           .request({ type: 'run.cancel', sessionId: entry.id, runId: run.id })
           .catch(() => {});
+      }
       return;
     }
     const method = methods[message.method];
@@ -646,6 +1124,6 @@ export async function serveAcp(context, { input = process.stdin, output = proces
     void handle(message);
   }
   for (const waiting of asked.values()) waiting.reject(new Error(t('cli:acp.inputEnded')));
-  await service?.close().catch(() => {});
+  await Promise.all([mcps.end(), service?.close().catch(() => {})]);
   return 0;
 }

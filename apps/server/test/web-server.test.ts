@@ -17,6 +17,7 @@ import { browserActivity, browserCommands } from '../src/web-commands.ts';
 import { terminalArguments } from '../src/native-terminal.ts';
 import { totp } from '../src/web-totp.ts';
 import { saying } from './fixtures/zh.ts';
+import { take } from './fixtures/wait.ts';
 
 const token = 'web-integration-token-' + randomUUID();
 class Client {
@@ -51,14 +52,8 @@ class Client {
   send(value: object) {
     this.socket.send(JSON.stringify(value));
   }
-  async wait(predicate: (value: ServerMessage) => boolean) {
-    const deadline = Date.now() + 5000;
-    while (Date.now() < deadline) {
-      const index = this.messages.findIndex(predicate);
-      if (index >= 0) return this.messages.splice(index, 1)[0];
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    throw new Error('Missing server message: ' + JSON.stringify(this.messages));
+  wait(predicate: (value: ServerMessage) => boolean) {
+    return take(this.messages, predicate, 'a server message');
   }
   async request(value: object) {
     const requestId = randomUUID();
@@ -498,7 +493,7 @@ test('authenticated desktop TOTP commands omit proof; a browser needs it to set 
   assert.equal((await desktop.request({ type: 'web.totp.disable' })).ok, true);
 });
 
-test('background read types do not renew activity; a browser opens no terminal; the server terminal has no remote SSH instructions', () => {
+test('background read types do not renew activity; a browser opens no terminal but takes up a session one holds; the server terminal has no remote SSH instructions', () => {
   for (const command of [
     'session.subscribe',
     'session.history',
@@ -511,6 +506,9 @@ test('background read types do not renew activity; a browser opens no terminal; 
   }
   assert.equal(browserActivity.has('message.send'), true);
   assert.equal(browserCommands.has('terminal.open'), false);
+  assert.equal(browserCommands.has('terminal.close'), true);
+  assert.equal(browserActivity.has('terminal.close'), true);
+  assert.equal(browserCommands.has('terminal.send'), true);
   // A terminal of a session the service owns is told its project is here, and of no computer of its own.
   const args = terminalArguments(
     { executable: 'claude' },

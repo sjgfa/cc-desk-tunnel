@@ -3,7 +3,12 @@
     "working": "终端运行中",
     "waiting": "终端等你确认",
     "open": "终端打开中",
-    "follow": "{{state}} · 进展随后显示在这里，关闭终端后可以在这里接着聊"
+    "held": "{{holder}} · {{state}}",
+    "continue": "接着聊",
+    "continueTitle": "在这里接着聊？",
+    "continueClose": "“{{holder}}”上的终端将关闭。",
+    "continueCloseAnywhere": "终端将关闭。",
+    "continueCut": "当前这一轮会中断。"
   },
   "run": {
     "quiet": "仍在运行 · 已 {{n}} 分钟没有新输出",
@@ -155,21 +160,20 @@
     "waiting": "等待批准"
   },
   "link": {
-    "webHint": "单击确认后打开 · {{key}} + 单击直接打开 · 右键可复制地址",
-    "elsewhereHint": "{{reason}}右键可复制路径。",
-    "pathHint": "点击打开 · 右键查看更多操作",
     "leaveTitle": "打开外部链接",
     "leaveMail": "将用邮件程序打开：",
     "leaveWeb": "将在浏览器中打开：",
     "open": "打开",
     "showInFiles": "在文件面板显示",
     "elsewhere": {
-      "share": "这是网络共享上的路径，不直接打开。",
-      "partial": "这个路径不完整，没法确定在哪里。",
-      "server": "这是服务端上的路径，本机没有这个文件。",
-      "windows": "这是 Windows 上的路径，不在这个会话的电脑上。",
-      "browser": "在浏览器里打不开电脑上的文件。",
-      "away": "这个会话的项目在另一台电脑上。"
+      "share": "网络共享上的路径",
+      "partial": "路径不完整",
+      "server": "在服务端上",
+      "windows": "不在会话的电脑上",
+      "browser": "浏览器里打不开",
+      "away": "在会话的电脑上",
+      "other": "在“{{name}}”上",
+      "offline": "{{name}} 不在线"
     },
     "openFailed": "没能打开这个链接。",
     "openLink": "打开链接",
@@ -261,10 +265,33 @@
     "find": "查找",
     "label": "对话内查找",
     "query": "查找对话内容",
-    "partial": "（仅已加载部分）",
     "previous": "上一个匹配（Shift+Enter）",
     "next": "下一个匹配（Enter）",
-    "close": "关闭查找（Esc）"
+    "close": "关闭查找（Esc）",
+    "matchCase": "区分大小写（{{key}}）",
+    "wholeWord": "全字匹配（{{key}}）",
+    "regexp": "使用正则表达式（{{key}}）",
+    "invalid": "正则有误",
+    "scope": "搜索范围",
+    "scopeChanged": "搜索范围（已改）",
+    "kind": {
+      "user": "你的消息",
+      "assistant": "Claude 的回复",
+      "assistantDetail": "含计划和运行提示",
+      "thinking": "思考",
+      "toolInput": "工具输入",
+      "toolOutput": "工具输出"
+    },
+    "onlyConversation": "只搜对话正文",
+    "everything": "搜索全部内容",
+    "partial_other": "已加载部分有 {{count}} 个；更早的记录还没搜",
+    "earlier": "更早的记录",
+    "earlierHint": "加载更早的记录，继续往前找（在第一个结果上按 ↑ 也会这样）",
+    "seekingStart": "往前找…",
+    "seeking_other": "往前找…已加载 {{count}} 页",
+    "stopSeeking": "停止往前找（Esc）",
+    "reached": "已搜完整个会话",
+    "failed": "更早的记录没能加载"
   },
   "empty": {
     "title": "新会话",
@@ -278,7 +305,23 @@
     "label": "任务清单",
     "progress": "任务 {{done}}/{{count}}"
   },
+  "queue": {
+    "label": "排队消息",
+    "itemOptions": "条目操作",
+    "withdraw": "撤回修改",
+    "now": "立即插话",
+    "queue": "排队发送",
+    "noSimulatedNow": "离线模拟不能在运行中插话",
+    "sendHint": "Enter：{{first}}\n{{key}} 或长按：{{second}}",
+    "holdHint": "长按：{{second}}",
+    "compactAfter": "这一轮结束后压缩",
+    "paused": "已暂停",
+    "resume": "继续",
+    "waitBackground": "等后台任务做完再发",
+    "waitTerminal": "会话开在终端里，关闭后暂停"
+  },
   "composer": {
+    "fileOn": "（在电脑“{{name}}”上）",
     "message": "消息",
     "remove": "移除",
     "compact": "压缩上下文",
@@ -288,16 +331,18 @@
     "project": "会话所在的项目",
     "plain": "普通会话",
     "branch": "项目当前所在的 git 分支",
-    "inTerminal": "会话在终端中打开，关闭终端后可以在这里接着聊",
+    "toTerminal": "发到终端",
+    "terminalWaiting": "终端在等确认",
     "placeholder": "随心输入…",
     "addFiles": "添加文件：把文件的路径放进消息",
     "stop": "停止运行",
-    "continue": "接着上一轮继续",
+    "continue": "继续",
     "send": "发送消息",
     "contextUsed": "已使用 {{percent}}%",
     "tooLong": "消息超过 {{limit}} 字，删减后再发送",
     "sync": "同步项目说明与技能",
-    "syncDetail": "让服务器上的 Claude Code 读到项目的 CLAUDE.md、skills"
+    "syncDetail": "让服务器上的 Claude Code 读到项目的 CLAUDE.md、skills",
+    "bgRunning_other": "{{count}} 个后台任务运行中"
   },
   "picture": {
     "title": "图片",
@@ -322,7 +367,7 @@
     "openFolder": "打开文件夹",
     "remove": "移除项目",
     "otherFolder": "其他文件夹…",
-    "moveHint": "下一条消息会告诉 Claude 换了项目或电脑；聊过的会话仍沿用原项目的记忆",
+    "moveHint": "下一条消息会告诉 Claude 换了项目或电脑；聊过的会话仍沿用原项目的记忆，新项目与别的项目共用记忆时改用共用的",
     "changeFolderTitle": "更改项目文件夹",
     "change": "更改"
   },
@@ -407,7 +452,10 @@
     "label": "额度已用",
     "used": "{{label}}额度已用 {{used}}%",
     "usedResets": "{{label}}额度已用 {{used}}%，{{time}} 重置",
-    "open": "点击查看账号与额度"
+    "open": "点击查看账号与额度",
+    "apiKeyLabel": "API key 按量计费",
+    "apiKeyTitle": "正在使用 API key，按用量计费；金额是本会话按 API 价格的估算。点击查看账号与额度",
+    "apiKeyCost": "API key · {{cost}}"
   },
   "model": {
     "label": "模型与推理强度",
@@ -464,10 +512,13 @@
     "offline": "这个会话在设备“{{device}}”上，项目目录是 <code>{{path}}</code>。那台电脑不在线，这里只能查看，它上线后可以直接操作。",
     "notConnected": "设备“{{device}}”未连接，当前只能查看会话。",
     "takeOver": "在本机继续…",
-    "forkHere": "分叉到本机…"
+    "forkHere": "分叉到本机…",
+    "hide": "关闭提示（会话右键菜单的“移到项目…”“分叉”同样可用）",
+    "show": "会话所在的电脑，命令在那里执行；点击显示提示"
   },
   "files": {
     "offline": "这个路径所在的电脑现在不在线，文件面板打不开它。",
+    "foundOn": "这个路径在几台电脑上都有",
     "title": "文件",
     "resize": "调整文件面板宽度"
   },
@@ -513,5 +564,41 @@
     "copying": "正在同步…",
     "done_other": "已同步 {{count}} 个文件，下一条消息起生效。",
     "separator": "、"
+  },
+  "memory": {
+    "menu": "记忆…",
+    "menuShared": "共用",
+    "menuFull": "需整理",
+    "title": "「{{name}}」的记忆",
+    "remote": "仓库地址：<code>{{remote}}</code>",
+    "noRemote": "还没有这个文件夹的 Git 远端地址：它不是 Git 仓库，或者它所在的电脑还没有连上来报过。",
+    "alone": "单独的记忆：这个项目的会话只用自己的一份。",
+    "aloneUnlinked": "你取消过它的关联，同一仓库地址的项目不会再自动和它共用。",
+    "shared_other": "和下面 {{count}} 个项目共用一份记忆，在哪个项目里记下的，别的项目的会话都知道：",
+    "member": "{{computer}} · {{name}}",
+    "reason": {
+      "remote": "同一仓库地址",
+      "manual": "手动关联"
+    },
+    "linkLabel": "关联到另一个项目的记忆",
+    "linkPlaceholder": "选择项目…",
+    "link": "关联",
+    "linkHint": "关联后这个项目原有的记忆并进去，原来那份不删；从下一次运行起生效。离线电脑上的项目也能选。",
+    "unlink": "取消关联",
+    "unlinkHint": "取消后这个项目改用自己的一份记忆，内容是此刻共用记忆的副本；以后不会再按仓库地址自动共用。",
+    "full": {
+      "title": "记忆索引太长了",
+      "text": "共用记忆的索引 MEMORY.md 超过了 200 行或 25 KB，新会话开头只读得到前面一部分。可以让 Claude 整理：",
+      "prompt": "请整理这个项目的自动记忆：索引 MEMORY.md 太长，会话开头读不全。合并重复和过时的条目，细节移进主题文件，让索引每条一行、写得简短，总共不超过 150 行。",
+      "try": "新会话里试试"
+    },
+    "session": {
+      "menu": "使用其他项目的记忆…",
+      "title": "这个会话用哪份记忆",
+      "label": "记忆",
+      "own": "所在项目自己的记忆（默认）",
+      "plain": "会话自己的记忆（默认）",
+      "hint": "选了别的项目，这个会话读写的就是那个项目的记忆，从下一次运行起生效。"
+    }
   }
 }

@@ -36,6 +36,10 @@ declare global {
       forgetAccount: (id: string) => Promise<import('./shared.ts').Account[]>;
       // A sign-in page in a window of its own, as starting the program again opens.
       newLoginWindow: () => Promise<void>;
+      // What the window's service calls itself, kept with the connection for the other windows and the title.
+      setIdentity?: (
+        identity: import('@cc-desk-tunnel/protocol').ServiceIdentity | null,
+      ) => Promise<void>;
       chooseProject: () => Promise<string | null>;
       asOnDisk: (path: string) => Promise<string>;
       // Whether each folder is on this computer, in the order given.
@@ -182,8 +186,31 @@ declare global {
         onChanged: (callback: () => void) => () => void;
         onFailed?: (callback: (failure: { name: string; error?: string }) => void) => () => void;
       };
-      windowSettings: () => Promise<{ closeToTray: boolean }>;
-      setWindowSettings: (values: { closeToTray: boolean }) => Promise<void>;
+      // The built-in browser (see browser.ts): absent in a version of the program without it.
+      browser?: {
+        call: (method: string, ...args: unknown[]) => Promise<unknown>;
+        zoomFactor: () => number;
+        onState: (callback: (state: unknown) => void) => () => void;
+        onAsk: (callback: (what: string, detail?: unknown) => void) => () => void;
+      };
+      bg?: {
+        confirmLeave?: () => Promise<boolean>;
+        onFailed?: (
+          callback: (failure: {
+            name: string;
+            exitCode: number | null;
+            sessionId: string | null;
+          }) => void,
+        ) => () => void;
+      };
+      windowSettings: () => Promise<{
+        closeToTray: boolean;
+        allowBackgroundServices?: boolean;
+      }>;
+      setWindowSettings: (values: {
+        closeToTray?: boolean;
+        allowBackgroundServices?: boolean;
+      }) => Promise<void>;
       // A system notification, shown unless the window is in front (`always` shows it regardless). `attention`
       // also flashes the taskbar button, or bounces the Dock icon, of a window left open behind others.
       notify: (notice: {
@@ -191,12 +218,17 @@ declare global {
         body: string;
         sessionId: string | null;
         settingsSection?: string | null;
+        bgService?: { deviceId?: string; name: string } | null;
         silent: boolean;
         always?: boolean;
         attention?: boolean;
       }) => Promise<void>;
       onNotifyClicked: (
-        callback: (sessionId: string | null, settingsSection?: string | null) => void,
+        callback: (
+          sessionId: string | null,
+          settingsSection?: string | null,
+          bgService?: { deviceId?: string; name: string } | null,
+        ) => void,
       ) => () => void;
       // 1 and -1 step the interface size, 0 restores it.
       zoom: (direction: number) => void;

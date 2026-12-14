@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('desktop', {
   renameAccount: (id, name) => invoke('accounts:rename', id, name),
   forgetAccount: (id) => invoke('accounts:forget', id),
   newLoginWindow: () => invoke('login:window'),
+  setIdentity: (identity) => invoke('identity:set', identity),
   chooseProject: () => invoke('project:choose'),
   asOnDisk: (path) => invoke('project:spelling', path),
   foldersExist: (folders) => invoke('folders:exist', folders),
@@ -121,12 +122,37 @@ contextBridge.exposeInMainWorld('desktop', {
       return () => ipcRenderer.removeListener('mcp:failed', listener);
     },
   },
+  // The built-in browser (see browser.mjs): one request by name, its state as it changes, and what a page asks of
+  // the window's own controls (the address bar to take the focus, the find bar to open).
+  browser: {
+    call: (method, ...args) => invoke('browser:call', method, ...args),
+    // How much the window's page is zoomed: the place it keeps for a web page is told in the window's own pixels.
+    zoomFactor: () => webFrame.getZoomFactor(),
+    onState: (callback) => {
+      const listener = (_event, state) => callback(state);
+      ipcRenderer.on('browser:state', listener);
+      return () => ipcRenderer.removeListener('browser:state', listener);
+    },
+    onAsk: (callback) => {
+      const listener = (_event, what, detail) => callback(what, detail);
+      ipcRenderer.on('browser:ask', listener);
+      return () => ipcRenderer.removeListener('browser:ask', listener);
+    },
+  },
+  bg: {
+    confirmLeave: () => invoke('bg:confirmLeave'),
+    onFailed: (callback) => {
+      const listener = (_event, failureInfo) => callback(failureInfo);
+      ipcRenderer.on('bg:failed', listener);
+      return () => ipcRenderer.removeListener('bg:failed', listener);
+    },
+  },
   windowSettings: () => invoke('window:settings'),
   setWindowSettings: (values) => invoke('window:settings:set', values),
   notify: (notice) => invoke('notify:show', notice),
   onNotifyClicked: (callback) => {
-    const listener = (_event, sessionId, settingsSection) =>
-      callback(sessionId, settingsSection ?? null);
+    const listener = (_event, sessionId, settingsSection, bgService) =>
+      callback(sessionId, settingsSection ?? null, bgService ?? null);
     ipcRenderer.on('notify:clicked', listener);
     return () => ipcRenderer.removeListener('notify:clicked', listener);
   },

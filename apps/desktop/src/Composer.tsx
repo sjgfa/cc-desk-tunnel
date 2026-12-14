@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import {
   ArrowUp,
   Folder,
+  Laptop,
   GitBranch,
   Play,
   Plus,
@@ -11,8 +12,10 @@ import {
   FolderSync,
   Square,
   SquareSlash,
+  SquareTerminal,
 } from 'lucide-react';
 import { isWindowsPath } from '@cc-desk-tunnel/protocol';
+import type { SessionBgEntry } from './bgTasks.ts';
 import type {
   Task,
   AccountQuota,
@@ -30,8 +33,14 @@ import TaskChecklist from './TaskChecklist.tsx';
 import MessageInput, { messageLimit } from './MessageInput.tsx';
 import type { MessageInputHandle } from './MessageInput.tsx';
 import PermissionMenu from './PermissionMenu.tsx';
+import { comboOf, show } from './shortcuts.ts';
 import { IconButton } from './ui.tsx';
 import type { MenuPosition } from './ui.tsx';
+
+// A press shows as a hold only once held past a click, and counts once the ring round the send button is full; let go
+// before that, it was thought better of.
+const HELD_MS = 200;
+const HOLD_MS = 700;
 
 export type Scenario = 'chat' | 'tool' | 'question' | 'plan' | 'error';
 // A draft that is only a slash and an optional command name opens the command menu.
@@ -63,6 +72,7 @@ export default function Composer({
   session,
   projectName,
   chooseProject,
+  elsewhere,
   draft,
   setDraft,
   native,
@@ -82,21 +92,35 @@ export default function Composer({
   nativeSession,
   metrics,
   quota,
+  apiKey,
   tasks,
   openAccount,
   send,
+  enqueue,
+  queueKey,
+  enterQueues,
+  queuePanel,
   resume,
   compact,
   refresh,
   configure,
   stop,
   syncInstructions,
+  here,
+  runningBg,
+  onOpenBg,
 }: {
   session: Session;
+  // This computer, as the service knows it.
+  here?: { id: string; name: string };
+  runningBg?: readonly SessionBgEntry[];
+  onOpenBg?: (entries: readonly SessionBgEntry[], anchor: MenuPosition) => void;
   // Absent for a session that belongs to no project.
   projectName: string | null;
   // Opens the list of projects the session can be moved to; absent while it cannot be moved.
   chooseProject?: (position: MenuPosition) => void;
+  // The other computer the session is on, named where the bar that says so was closed; pressed, it comes back.
+  elsewhere?: { name: string; show: () => void };
   draft: string;
   setDraft: (text: string) => void;
   native: boolean;
@@ -116,12 +140,19 @@ export default function Composer({
   nativeSession: NativeSession | null;
   metrics: NativeMetrics | null;
   quota: AccountQuota | null;
+  // The service uses an API key, billed by usage, instead of the subscription.
+  apiKey: boolean;
   // Claude Code's task list as the session's events leave it.
   tasks: Task[];
   openAccount: () => void;
   // Sends the draft, or the text given instead of it.
   send: (text?: string) => void;
-  // Present when the session's last turn was stopped or cut off: takes it up again without a message.
+  enqueue: () => void;
+  queueKey: string;
+  // While a run goes on, Enter and the send button queue the draft, and the queue key and a hold send it at once.
+  enterQueues: boolean;
+  queuePanel: ReactNode;
+  // Continues an interrupted turn or a paused queue when the draft is empty.
   resume?: () => void;
   compact: () => void;
   refresh: () => void;
@@ -136,6 +167,38 @@ export default function Composer({
 }) {
   const t = useT();
   const input = useRef<MessageInputHandle>(null);
+  const running = !!session.activeRun && session.activeRun.surface !== 'terminal';
+  // While a run goes on, Enter and a click send one way and the queue key and a hold the other.
+  const sendNow = () => send();
+  const first = running && enterQueues ? enqueue : sendNow;
+  const second = running && enterQueues ? sendNow : enqueue;
+  const [holding, setHolding] = useState(false);
+  const holdTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  // A press that was held is no click, whether it counted or not.
+  const held = useRef(false);
+  useEffect(
+    () => () => {
+      clearTimeout(holdTimer.current);
+      setHolding(false);
+    },
+    [running],
+  );
+  function press() {
+    held.current = false;
+    clearTimeout(holdTimer.current);
+    holdTimer.current = setTimeout(() => {
+      held.current = true;
+      setHolding(true);
+      holdTimer.current = setTimeout(() => {
+        setHolding(false);
+        second();
+      }, HOLD_MS - HELD_MS);
+    }, HELD_MS);
+  }
+  function release() {
+    clearTimeout(holdTimer.current);
+    setHolding(false);
+  }
   const tooLong = draft.length > messageLimit;
   const toolbar = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -180,10 +243,12 @@ export default function Composer({
             key: 'compact',
             icon: <Shrink />,
             title: t('session:composer.compact'),
-            detail: metrics?.context
-              ? t('session:composer.contextUsed', { percent: metrics.context.percentage })
-              : '/compact',
-            disabled: controlsDisabled || !canCompact,
+            detail: running
+              ? t('session:queue.compactAfter')
+              : metrics?.context
+                ? t('session:composer.contextUsed', { percent: metrics.context.percentage })
+                : '/compact',
+            disabled: running ? inputDisabled : !canCompact,
             run: compact,
           },
         ]
@@ -252,9 +317,13 @@ export default function Composer({
     input.current?.focus();
   }
   // A file reaches Claude as its Windows path in the message, where it was put: Claude reads it through the
-  // execution channel, the same way it reads the project. The box shows it as the file (see MessageInput).
+  // execution channel, the same way it reads the project. The box shows it as the file (see MessageInput). For a
+  // session on another computer, or on the service, the path says which computer it is on: Claude reaches it there
+  // by its name, as it reaches any of the user's computers that is online.
   function attach(paths: string[]) {
-    if (paths.length) input.current?.insert(paths);
+    if (!paths.length) return;
+    const away = here && session.device && session.device.id !== here.id;
+    input.current?.insert(paths, away ? t('session:composer.fileOn', { name: here.name }) : '');
   }
   const shown = useRef(session.id);
   shown.current = session.id;
@@ -309,6 +378,17 @@ export default function Composer({
         </div>
       )}
       <div className="composer-context">
+        {elsewhere && (
+          <button
+            type="button"
+            className="chip quiet"
+            title={t('session:elsewhere.show')}
+            onClick={elsewhere.show}
+          >
+            <Laptop />
+            <span>{elsewhere.name}</span>
+          </button>
+        )}
         <button
           type="button"
           className="chip quiet"
@@ -330,12 +410,30 @@ export default function Composer({
             <span>{branch}</span>
           </span>
         )}
+        {runningBg && runningBg.length > 0 && onOpenBg && (
+          <button
+            type="button"
+            className="chip quiet bg-session-chip"
+            aria-label={t('session:composer.bgRunning', { count: runningBg.length })}
+            aria-haspopup={runningBg.length > 1 ? 'menu' : undefined}
+            title={runningBg.map((entry) => entry.service.name).join(', ')}
+            onClick={(event) => {
+              const box = event.currentTarget.getBoundingClientRect();
+              onOpenBg(runningBg, { x: box.left, y: box.top - 6, above: true });
+            }}
+          >
+            <span className="bg-status-dot running" aria-hidden="true" />
+            <SquareTerminal />
+            <span>{runningBg.length === 1 ? runningBg[0]!.service.name : runningBg.length}</span>
+          </button>
+        )}
       </div>
+      {queuePanel}
       <form
         className={`composer ${dropping ? 'dropping' : ''}`}
         onSubmit={(event) => {
           event.preventDefault();
-          send();
+          first();
         }}
         onDragOver={(event) => {
           if (!window.desktop || inputDisabled || !event.dataTransfer.types.includes('Files'))
@@ -355,9 +453,11 @@ export default function Composer({
           ref={input}
           windows={isWindowsPath(session.projectPath)}
           placeholder={
-            session.activeRun?.surface === 'terminal'
-              ? t('session:composer.inTerminal')
-              : t('session:composer.placeholder')
+            session.activeRun?.surface !== 'terminal'
+              ? t('session:composer.placeholder')
+              : session.activeRun.activity === 'waiting'
+                ? t('session:composer.terminalWaiting')
+                : t('session:composer.toTerminal')
           }
           value={draft}
           disabled={inputDisabled}
@@ -380,6 +480,11 @@ export default function Composer({
             void paste(usable);
           }}
           onKeyDown={(event) => {
+            if (queueKey && comboOf(event) === queueKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              if (!tooLong && !event.repeat) second();
+              return;
+            }
             if (event.key === 'Escape') {
               setSlashOpen(false);
               return;
@@ -400,7 +505,7 @@ export default function Composer({
               if (!menuShown && matchMedia('(pointer: coarse)').matches) return;
               event.preventDefault();
               if (!menuShown) {
-                if (!tooLong) send();
+                if (!tooLong) first();
               } else if (!items[at].disabled) items[at].run();
             }
           }}
@@ -423,7 +528,7 @@ export default function Composer({
                 aria-label={t('session:simulation.label')}
                 value={scenario}
                 onChange={(event) => setScenario(event.target.value as Scenario)}
-                disabled={!!session.activeRun || busy}
+                disabled={inputDisabled}
               >
                 <option value="chat">{t('session:simulation.chat')}</option>
                 <option value="tool">{t('session:simulation.approval')}</option>
@@ -449,6 +554,7 @@ export default function Composer({
               nativeSession={nativeSession}
               metrics={metrics}
               quota={quota}
+              apiKey={apiKey}
               openAccount={openAccount}
               disabled={controlsDisabled}
               configure={configure}
@@ -478,7 +584,7 @@ export default function Composer({
               <Play />
             </IconButton>
           ) : (
-            (!session.activeRun || native) && (
+            (!session.activeRun || native || running) && (
               <button
                 type="submit"
                 className="icon-button send-button"
@@ -486,11 +592,39 @@ export default function Composer({
                 title={
                   tooLong
                     ? t('session:composer.tooLong', { limit: messageLimit })
-                    : t('session:composer.send')
+                    : running
+                      ? t(queueKey ? 'session:queue.sendHint' : 'session:queue.holdHint', {
+                          key: show(t, queueKey),
+                          first: t(enterQueues ? 'session:queue.queue' : 'session:queue.now'),
+                          second: t(enterQueues ? 'session:queue.now' : 'session:queue.queue'),
+                        })
+                      : t('session:composer.send')
                 }
                 disabled={!draft.trim() || tooLong || inputDisabled}
+                {...(running && {
+                  onPointerDown: (event) => event.button === 0 && press(),
+                  onPointerUp: release,
+                  onPointerLeave: release,
+                  onPointerCancel: release,
+                  onContextMenu: (event) => event.preventDefault(),
+                  onClick: (event) => {
+                    if (!held.current) return;
+                    held.current = false;
+                    event.preventDefault();
+                  },
+                })}
               >
                 <ArrowUp />
+                {holding && (
+                  <svg
+                    className="send-ring"
+                    viewBox="0 0 36 36"
+                    aria-hidden="true"
+                    style={{ '--press': `${HOLD_MS - HELD_MS}ms` } as CSSProperties}
+                  >
+                    <circle cx="18" cy="18" r="16.5" pathLength="1" />
+                  </svg>
+                )}
               </button>
             )
           )}

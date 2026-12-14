@@ -16,6 +16,7 @@ import {
 import { parseTarget } from './forward-rules.mjs';
 import { saveMcpClaudeNames } from './mcp-config.mjs';
 import { acquireMcpHub } from './mcp-hub.mjs';
+import { remoteFrames, remotesToReport } from './project-remotes.mjs';
 
 // The user's forwards and local MCP configuration/hub as this computer keeps them, for the main process:
 // in a package the ESM modules are this bundle, so it reaches them through here (see stageDesktop in
@@ -24,6 +25,7 @@ export * as forwardRules from './forward-rules.mjs';
 export * as mcpConfig from './mcp-config.mjs';
 export * as mcpHub from './mcp-hub.mjs';
 export { createMcpIpc } from './mcp-ipc.mjs';
+export { BgServiceManager, sanitizeServiceEnvironment, sweepPosixOrphans } from './bg-manager.mjs';
 import { startWindowsSsh } from './windows-ssh.mjs';
 import { startPosixSsh } from './posix-ssh.mjs';
 import { openCarrier } from './tunnel-carrier.mjs';
@@ -35,6 +37,7 @@ import { say } from './words.mjs';
 // Loaded by the main process from here, so that the package's bundle of this module holds it.
 export { probeService, upgradeService } from './service-upgrade.mjs';
 export { createFiles, gitChanges } from './files.mjs';
+export { createBrowser } from './browser.mjs';
 export { failureText, followLanguage, say, t } from './words.mjs';
 
 // The SSH service of a connection. The two are started and closed alike and give the same credentials; what
@@ -195,6 +198,31 @@ export async function openProxyBridge(
     mcpOfferTimer = setTimeout(offerMcps, binaries.mcpOfferDebounceMs ?? 200);
     mcpOfferTimer.unref?.();
   }
+  // Client-held background services owned by the resident desktop process or `ccdt online` across reconnects.
+  let bgManager;
+  let unsubBg;
+  let lastBgOffer;
+  function resolveBgManager() {
+    if (!bgManager && binaries.bg) {
+      bgManager =
+        binaries.bg.manager ??
+        (typeof binaries.bg.getManager === 'function'
+          ? binaries.bg.getManager(address.href)
+          : undefined);
+      if (bgManager) unsubBg = bgManager.subscribe(() => offerBg());
+    }
+    return bgManager;
+  }
+  function offerBg(force = false) {
+    if (!bgManager || !carried || pair?.remote.readyState !== WebSocket.OPEN) return;
+    const payload = JSON.stringify({
+      type: 'bg.offer',
+      services: bgManager.getOffer(),
+    });
+    if (!force && payload === lastBgOffer) return;
+    lastBgOffer = payload;
+    pair.remote.send(payload);
+  }
   const heartbeatMs = binaries.heartbeatMs ?? 15000;
   const nonce = randomBytes(32).toString('hex');
   const server = createServer();
@@ -251,6 +279,15 @@ export async function openProxyBridge(
     let offerReceived = false;
     const target = `${address.hostname}:${address.port || 443}`;
     const began = Date.now();
+    // This computer's projects whose Git remote this connection looked at (see project-remotes.mjs).
+    const remotesChecked = new Set();
+    function reportRemotes(projects) {
+      if (!ownDeviceId) return;
+      void remotesToReport(projects, ownDeviceId, remotesChecked).then((remotes) => {
+        if (closed || remote.readyState !== WebSocket.OPEN) return;
+        for (const frame of remoteFrames(remotes)) remote.send(JSON.stringify(frame));
+      });
+    }
     log(`Connecting to ${target}.`);
     // The service asks for a sign of life every 15 seconds and gives up after two without an answer. A path
     // that stops delivering without closing would leave this side waiting for good: the page shows a run that
@@ -349,7 +386,13 @@ export async function openProxyBridge(
     local.on('message', (raw) => {
       try {
         const message = JSON.parse(raw.toString('utf8'));
-        if (message.type?.startsWith('tunnel.') || message.type?.startsWith('mcp.'))
+        if (
+          message.type?.startsWith('tunnel.') ||
+          message.type?.startsWith('mcp.') ||
+          message.type === 'bg.offer' ||
+          message.type === 'bg.answer' ||
+          message.type === 'project.remotes'
+        )
           throw new Error('Renderer tunnel message');
         if (message.type === 'leave') {
           leaving = true;
@@ -361,13 +404,15 @@ export async function openProxyBridge(
           token = String(message.token);
         }
         // The system this computer runs is said here, not by the page. Windows is what none means.
-        // So is whether it puts the forwards Claude requests to its user: the desktop client's window does.
+        // So is whether it puts the forwards Claude requests to its user, and whether it is the desktop client.
         if (message.type === 'device') {
           if (typeof message.id === 'string' && message.id) ownDeviceId = message.id;
           delete message.platform;
           delete message.forwardConsent;
+          delete message.desktop;
           if (process.platform !== 'win32') message.platform = process.platform;
           if (binaries.forwardConsent) message.forwardConsent = true;
+          if (binaries.desktop) message.desktop = true;
         }
         if (verified && remote.readyState === WebSocket.OPEN) remote.send(JSON.stringify(message));
         else queue.push(JSON.stringify(message));
@@ -386,6 +431,7 @@ export async function openProxyBridge(
       }
       if (message.type === 'web.settings.state')
         webUrl = message.values.enabled ? (message.values.url ?? null) : null;
+      if (message.type === 'ready' || message.type === 'projects') reportRemotes(message.projects);
       if (message.type === 'devices' && ownDeviceId) {
         const self = message.devices.find((item) => item.id === ownDeviceId);
         const mcpBase = binaries.mcp?.base ?? mcpHub?.base;
@@ -405,6 +451,50 @@ export async function openProxyBridge(
       if (message.type === 'connection.error' && message.client) release = message.client;
       if (message.type === 'connection.error')
         log(`The service refused or ended the connection: ${message.code}.`);
+      if (message.type === 'bg.request') {
+        const manager = resolveBgManager();
+        if (!manager) {
+          if (remote.readyState === WebSocket.OPEN) {
+            remote.send(
+              JSON.stringify({
+                type: 'bg.answer',
+                requestId: message.requestId,
+                ok: false,
+                code: 'spawn_failed',
+                message:
+                  'No resident client (desktop client or ccdt online) is running on that computer to hold background services.',
+              }),
+            );
+          }
+          return;
+        }
+        void manager
+          .handleRequest(message)
+          .then((result) => {
+            if (closed || remote.readyState !== WebSocket.OPEN) return;
+            if (message.action !== 'log') offerBg();
+            remote.send(
+              JSON.stringify({
+                type: 'bg.answer',
+                requestId: message.requestId,
+                ...result,
+              }),
+            );
+          })
+          .catch((error) => {
+            if (closed || remote.readyState !== WebSocket.OPEN) return;
+            remote.send(
+              JSON.stringify({
+                type: 'bg.answer',
+                requestId: message.requestId,
+                ok: false,
+                code: 'spawn_failed',
+                message: error?.message ?? 'Background service request failed.',
+              }),
+            );
+          });
+        return;
+      }
       if (message.type === 'tunnel.offer') {
         if (offerReceived || !nativeReady || nativeReady.connectionId !== message.connectionId) {
           fail(phrase('desktop:bridge.tunnelMismatch'));
@@ -445,16 +535,15 @@ export async function openProxyBridge(
               }
               if (mcpHub) unsubMcp = mcpHub.subscribe(() => scheduleMcpOffer());
             }
+            resolveBgManager();
             current.channels = openCarrier(
               message,
               (authority) => {
                 if (authority === TUNNEL_TARGETS.ssh) return { host: '127.0.0.1', port: ssh.port };
-                // Built-in MCP target is independent of user port-forwarding rules and its on/off toggle.
-                if (authority === TUNNEL_TARGETS.mcp) {
-                  return mcpHub?.hasEnabled(address.href)
-                    ? { accept: (stream) => mcpHub.accept(stream, { service: address.href }) }
-                    : undefined;
-                }
+                // The built-in MCP target bypasses user forwards. The shared hub can serve session
+                // registrations from other processes even with an empty device offer, and checks each route.
+                if (authority === TUNNEL_TARGETS.mcp && mcpHub)
+                  return { accept: (stream) => mcpHub.accept(stream, { service: address.href }) };
                 return reachable.get(authority);
               },
               dialChannel,
@@ -484,6 +573,7 @@ export async function openProxyBridge(
         carrying(true);
         offerForwards();
         offerMcps();
+        offerBg(true);
       } else if (local.readyState === WebSocket.OPEN) {
         if (message.type === 'ready') clearTimeout(timer);
         local.send(raw.toString('utf8'));
@@ -533,6 +623,10 @@ export async function openProxyBridge(
       unsubMcp?.();
       unsubMcp = undefined;
       mcpHub = undefined;
+      unsubBg?.();
+      unsubBg = undefined;
+      bgManager = undefined;
+      lastBgOffer = undefined;
       if (carried) carrying((carried = false));
       pair?.channels?.close();
       for (const channel of pair?.files ?? []) channel.terminate();

@@ -100,12 +100,19 @@ export function IconButton({
   children,
   disabled = false,
   className = '',
+  'aria-pressed': ariaPressed,
+  'aria-haspopup': ariaHaspopup,
+  'aria-expanded': ariaExpanded,
 }: {
   title: string;
   onClick?: (event: MouseEvent<HTMLButtonElement>) => void;
   children: ReactNode;
   disabled?: boolean;
   className?: string;
+  'aria-pressed'?: boolean;
+  // A button that opens a menu.
+  'aria-haspopup'?: 'menu';
+  'aria-expanded'?: boolean;
 }) {
   return (
     <button
@@ -113,6 +120,9 @@ export function IconButton({
       type="button"
       title={title}
       aria-label={title}
+      aria-pressed={ariaPressed}
+      aria-haspopup={ariaHaspopup}
+      aria-expanded={ariaExpanded}
       onClick={onClick}
       disabled={disabled}
     >
@@ -186,6 +196,8 @@ export function Modal({
 }
 
 export type MenuItem = {
+  // Tells the item from the others where two may read the same (two files of one name); the label otherwise.
+  id?: string;
   label: string;
   icon?: ReactNode;
   // A line under the label saying what the choice does.
@@ -194,6 +206,8 @@ export type MenuItem = {
   hint?: string;
   // Present on a choice among alternatives; the chosen one carries the mark.
   checked?: boolean;
+  // One of several that may each be on: pressing it turns it on or off and leaves the menu open.
+  multiple?: boolean;
   disabled?: boolean;
   danger?: boolean;
   // A rule is drawn above this item.
@@ -262,22 +276,31 @@ export function Menu({
       }}
     >
       {heading && <p className="menu-heading">{heading}</p>}
-      {items.map((item) => (
-        <Fragment key={item.label}>
+      {items.map((item, _index, all) => (
+        <Fragment key={item.id ?? item.label}>
           {item.separated && <hr />}
           <button
             type="button"
-            role={item.checked === undefined ? 'menuitem' : 'menuitemradio'}
+            role={
+              item.multiple
+                ? 'menuitemcheckbox'
+                : item.checked === undefined
+                  ? 'menuitem'
+                  : 'menuitemradio'
+            }
             aria-checked={item.checked}
             aria-label={item.label}
             className={`${item.danger ? 'danger' : ''} ${item.detail ? 'detailed' : ''}`}
             disabled={item.disabled}
             onClick={() => {
-              onClose();
+              if (!item.multiple) onClose();
               item.run();
             }}
           >
-            {item.icon}
+            {item.icon ??
+              (all.some((entry) => entry.icon) ? (
+                <span className="menu-icon-spacer" aria-hidden="true" />
+              ) : null)}
             <span className="menu-label">
               {item.label}
               {item.detail && <small>{item.detail}</small>}

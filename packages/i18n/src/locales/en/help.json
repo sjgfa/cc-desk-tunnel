@@ -91,6 +91,14 @@
     "searchHint": "Try other words, such as “quota”, “other computer” or “can’t connect”."
   },
   "figures": {
+    "find": {
+      "reply": "Merged: {{branch}} went into main in #383, with no commits since."
+    },
+    "queue": {
+      "first": "Run the tests and fix any failures",
+      "second": "Write up the changes as a commit message",
+      "draft": "Then check the layout on a phone"
+    },
     "anotherComputer": "Another computer",
     "runsOn": "Runs on {{device}}",
     "default": "Default",
@@ -99,6 +107,12 @@
       "session": "Project web-app · session “Fix the sign-in page”",
       "you": "> Now add the tests for the sign-in page",
       "claude": "Sure. First, a look at the tests there are…"
+    },
+    "compose": {
+      "claude": "The tests for the sign-in page are in place, all passing.",
+      "working": "✻ Claude goes on up here while you write",
+      "hint": " ccdt compose · Enter send · Ctrl+] close · Alt+Enter new line · Esc clear ",
+      "draft": "Now the sign-up page, the same way"
     },
     "agents": {
       "inbound": "Other agents hand tasks to Claude",
@@ -122,6 +136,9 @@
       "desktop": "Desktop client",
       "double": "About 2×",
       "note": "The weekly quota is not affected."
+    },
+    "apiKey": {
+      "session": "Beside the input box"
     },
     "devices": {
       "heading": "Other computers",
@@ -182,6 +199,16 @@
       "auto": "Attaches this computer’s MCPs automatically",
       "channel": "Encrypted channel",
       "hosted": "Hosted by the client; no port forward needed"
+    },
+    "bg": {
+      "server": "Server",
+      "session": "Doesn’t hold the turn; survives reconnects and upgrades",
+      "channel": "Encrypted channel",
+      "held": "Held by the client; ends when leaving or quitting"
+    },
+    "shared-memory": {
+      "title": "Memory of “app”",
+      "shared": "Shares one memory with the 2 projects below"
     }
   },
   "articles": {
@@ -288,13 +315,13 @@
     "conversation": {
       "title": "Tips for talking to Claude",
       "lead": "Talk as you would to Claude Code; a few handy extras come on top.",
-      "words": "add instruction stop continue slash command skills attachment screenshot image paste model effort shortcuts find",
+      "words": "add instruction stop continue slash command skills attachment screenshot image paste model effort shortcuts find search regex case whole word queue queued",
       "blocks": {
         "list1": [
           "**Talk while it works**: send a message while Claude is busy and it joins the turn under way, to steer or add something.",
           "**Stop and continue**: stop the turn at the bottom right of the input box. After stopping or a dropped connection, click “Continue” to carry on without writing anything more.",
           "**The command menu**: type `/` or `\\` for compacting the context, and for Claude Code’s commands and skills.",
-          "**Give it files and screenshots**: click +, or drag them in or paste them. The message holds the file’s path on your computer, and Claude reads it there; nothing is uploaded.",
+          "**Give it files and screenshots**: click +, or drag them in or paste them. The message holds the file’s path on your computer, and Claude reads it there; nothing is uploaded. For a session on another computer, the path says which computer it is on, and Claude reads it there while that computer is online.",
           "**A plan first for big changes**: switch to [Plan mode](#approval). It writes a plan, and once you have edited and approved it, it gets to work.",
           "**Model and effort**: switch them below the input box; they apply to this session only."
         ],
@@ -302,6 +329,9 @@
           "title": "The status dot stops and says how long nothing has come",
           "text": "It only means no new messages arrived in that time, not that something went wrong; long commands often do this."
         },
+        "queue": "Queue messages",
+        "queueActions": ["Open Appearance settings", "Open Shortcuts settings"],
+        "queueUsage": "A message sent while Claude works joins the turn under way; a queued one waits until that turn is done and starts a turn of its own. While Claude works, press [[queueSend]] or hold the send button to queue a message (Appearance in Settings can make Enter queue instead). You can queue compaction too. Queued messages show above the message box, one line each: rest the mouse on one, or tap it on a phone, to see it whole. Drag a handle to reorder, or send, edit or delete an item. A stop, an error or a restart of the service pauses the queue: click “Continue” above it to go on; the session list marks it too. While background tasks are still running, the queue says so. For a session open in a `ccdt` terminal, queued messages wait until the terminal closes, then pause until you click “Continue”.",
         "tasks": "Task list",
         "p2": "For longer work Claude lists the steps first and ticks them off as it goes. While some are left, the list shows above the message box; click its title to fold it. `ccdt status` and ACP editors show the progress too. Newer models don’t keep a list on their own, so this server turns it on for them; turn off “Task list” in the CLI settings if you don’t want it.",
         "prompts1": {
@@ -313,9 +343,19 @@
           ]
         },
         "actions1": ["Open CLI settings"],
+        "find": "Find in the conversation",
+        "findUsage": "Press [[find]] or click the magnifier at the top right of the conversation. Enter and Shift+Enter go to the next and previous match; each is scrolled into view, also inside boxes that scroll on their own, such as tool output.",
+        "findList": [
+          "**What is searched**: your messages and Claude’s replies by default. Click the filter icon to add thinking, tool input and tool output.",
+          "**How it matches**: the three toggles in the box are match case, whole word and regular expression (Alt+C, Alt+W, Alt+R). Chinese and Japanese don’t put spaces between words, so with whole word each of their characters counts as a word.",
+          "**Earlier history**: a long session loads only its latest part, and a “+” after the count means there may be more before it. Press ↑ on the first match, or click “Earlier history”, to load earlier pages one by one and keep looking; Esc stops. At the start it says “Searched the whole session”."
+        ],
+        "findActions": ["Open find in conversation"],
         "keys": "Keyboard shortcuts"
       },
       "news": {
+        "find": "Find in conversation can choose what to search, match case, whole words and regular expressions, and loads earlier history as it looks back.",
+        "queue": "Queue messages and context compaction for separate turns.",
         "p2": "The task list shows above the message box"
       }
     },
@@ -349,8 +389,8 @@
     },
     "files": {
       "title": "The file panel",
-      "lead": "Files on this computer, on the server and on every computer online: browse, preview and copy between them in one panel.",
-      "words": "files browse upload download copy paste preview SFTP",
+      "lead": "Files on this computer, on the server and on every computer online: browse, view in tabs and copy between them in one panel.",
+      "words": "files browse upload download copy paste tabs syntax highlight find SFTP",
       "blocks": {
         "steps1": [
           {
@@ -363,11 +403,15 @@
             "text": "At the top left, pick this computer, the server or another computer online."
           },
           {
-            "title": "Preview, upload and download, copy and paste",
-            "text": "Copying and pasting between places is moving files between computers."
+            "title": "Read, search and move files",
+            "text": "Click a file to open a preview tab, or double-click to keep it open; code gets syntax highlighting, folding, in-file search ([[find]]) and “Open ▾” for your editors. Copying and pasting between places moves files between computers."
           }
         ],
-        "list1": ["Giving Claude a file needs no panel: drag it into the input box."],
+        "list1": [
+          "Giving Claude a file needs no panel: drag it into the input box.",
+          "Click a file or folder in a reply to open it in the panel, highlighting its line or line range if it has one, also for a session on another computer. Ctrl+click (⌘ on a Mac) opens it in its own application. A path on this computer shows as a link only once the file is found.",
+          "A file a reply names on the server or another computer opens in the panel on that computer. A path missing from the session’s computer is looked for on the server and your other computers online."
+        ],
         "list2": [
           "The numbered folders on the server are the sessions’ working folders; each is marked with the project or session it belongs to.",
           "On the server, the two buttons at the end of the path open the session’s working folder, and the memory and conversation records Claude keeps for it."
@@ -382,6 +426,7 @@
         }
       },
       "news": {
+        "list1": "Click a file path in a reply to open it in the file panel’s tabbed viewer",
         "list2": "Open a server session’s working folder and records in one click"
       }
     },
@@ -418,6 +463,7 @@
         ],
         "list1": [
           "The client on this computer sends it when it is due, so the client must be open and connected. Closing the window only sends it to the tray, which is fine.",
+          "A session open in a terminal (ccdt) gets the message typed in once the terminal is idle and its input empty, with the terminal’s current model.",
           "A run that still can’t be sent 10 minutes late is skipped, and you are told.",
           "Use Auto approval, or it stops at an approval and waits for someone; to have it go all the way, see [Letting tasks finish on their own](#unattended)."
         ]
@@ -430,6 +476,7 @@
       "blocks": {
         "list1": [
           "**Joining**: install the desktop client on the other computer and sign in to the same server. A machine without a desktop uses [ccdt online](#always-online).",
+          "**When it is online**: work in its sessions as usual; commands run on that computer. The notice above the message box can be closed: the computer’s name then shows there, and brings it back. Moving to this computer and forking are in the session’s menu too.",
           "**When it is offline**: its sessions can only be read; you can carry one on here, or fork it to this computer."
         ],
         "list2": [
@@ -483,8 +530,64 @@
           "It goes to another computer only when you mention one; otherwise every command runs on the session’s own computer.",
           "There it does only what you asked, and asks you before changing anything.",
           "That computer must be online: the desktop client open (in the tray counts), or `ccdt online` running.",
-          "Part of the name that tells it apart will do. When unsure, ask it “which computers are online now”."
+          "Part of the name that tells it apart will do. When unsure, ask it “which computers are online now”.",
+          "To leave a dev server, watcher or long task running on that computer, ask Claude to run it in the background: that computer’s [background services](#bg-services) hold it across reconnects and sessions."
         ]
+      }
+    },
+    "bg-services": {
+      "title": "Background services",
+      "lead": "Dev servers, watchers and other agents that run for hours are held directly by the client on that computer, unaffected by ssh commands ending, reconnects or server upgrades.",
+      "words": "background service services bg dev server watch watcher long-lived process log exit notification ccdt online",
+      "blocks": {
+        "p1": "When a single `ssh` command ends or the network blips, the execution channel cleans up the child processes it started. For processes that need to stay running on a computer, Claude uses `services` to hand them to that computer’s desktop client or [ccdt online](#always-online): they keep running past the turn, reconnects and server restarts.",
+        "prompts1": {
+          "title": "Try saying",
+          "items": [
+            {
+              "text": "Start the frontend dev server in the background and check the startup log for errors"
+            },
+            {
+              "text": "Run the full regression build in the background on {device} and tell me the result when it finishes"
+            }
+          ]
+        },
+        "panel": "Inspecting and controlling in the app",
+        "listPanel": [
+          "**Background tasks view in the side panel**: click the terminal icon in the right panel toolbar (badged with the running count) to see services grouped by computer, their exit codes, commands and live output; the desktop client can stop, restart and remove ended records, while browsers and phones can view output and stop.",
+          "**In-session running badge**: services started by the current session that are still running appear above the input box; click the badge to jump straight to that service’s output."
+        ],
+        "actionsPanel": ["Open Background tasks"],
+        "commands": "Commands Claude uses",
+        "table1": {
+          "head": ["Command", "What it does"],
+          "rows": [
+            [
+              "`services run <name> -- <command>`",
+              "Starts a background service on the session’s computer (or `--on <computer>`), in the project folder by default"
+            ],
+            [
+              "`services list` · `services log <name>`",
+              "Shows services across online computers, exit codes and output logs (rotated automatically around 8 MB)"
+            ],
+            [
+              "`services wait <name>`",
+              "Waits until the service finishes and exits with its exit code; run as a background task to wake the next turn on completion"
+            ],
+            [
+              "`services stop` · `services restart` · `services rm`",
+              "Stops the whole process tree, restarts a service, or removes an exited record and its log"
+            ]
+          ]
+        },
+        "control": "Lifecycle and switch",
+        "list1": [
+          "**Ends with the connection, leaving no orphans**: transient network drops, automatic reconnects and server upgrades leave running services untouched; before you sign out or quit the desktop client (from the tray, closing the window, or installing an update), it asks for confirmation if any are running and stops them once confirmed; services also stop automatically when the server ends the connection or `ccdt online` exits.",
+          "**Who holds a service**: the program carrying this computer’s commands starts it, the desktop client before `ccdt online`. With both running, each service is listed and stops only with the program holding it. A session opened in ccdt in a terminal changes nothing: closing that terminal leaves its services running. With only a ccdt terminal open, no service can be started.",
+          "**Unexpected exit alerts**: if a service exits with a non-zero code without being stopped, the desktop client raises a failure notification that opens the session that started it and selects that service’s output.",
+          "**Turn starting off any time**: switch off “Allow Claude to start background services” in [General](settings:general) to refuse Claude’s `services run` and `services restart` requests on this computer while leaving running ones and manual restarts from the panel alone. Up to 16 services can run at once per computer."
+        ],
+        "actions1": ["Open General settings"]
       }
     },
     "forwards": {
@@ -534,14 +637,29 @@
           "text": "Claude can run commands on this computer anyway. Asking you makes every forward your decision and visible; remove the ones you no longer need."
         },
         "mcp": "Use an MCP server on this computer",
-        "p4": "You don’t need port forwarding for MCP servers on this computer—use [MCP on your computer](#mcp) instead (supports stdio, HTTP and SSE, taking effect right away)."
+        "p4": "You don’t need port forwarding for MCP servers on this computer—use [MCP on your computer](#mcp) instead (supports stdio, Streamable HTTP and SSE, taking effect right away)."
       }
     },
     "mcp": {
       "title": "MCP on your computer",
-      "lead": "Let Claude on the server use MCP tools on your computer—browsers, design tools, local databases and more; each session automatically gets the MCP servers on its own computer.",
-      "words": "MCP local tools stdio HTTP SSE Playwright browser Figma database ccdt mcp mcp.json port forwarding security software services",
+      "lead": "Claude Code runs on the server: any MCP server the server can reach has always worked when configured on the server; MCP servers that live only on your computer or its network are bridged in by that computer.",
+      "words": "MCP local tools stdio Streamable HTTP SSE JSON Playwright browser Figma database ccdt mcp mcp.json port forwarding security software services server cloud public",
       "blocks": {
+        "where": "Two places for an MCP server",
+        "table1": {
+          "head": ["Where", "For"],
+          "rows": [
+            [
+              "**On the server** (`claude mcp add`)",
+              "What the server reaches directly: public MCP services and programs installed on the server. Background sessions keep them while your computer is off."
+            ],
+            [
+              "**On your computer** (this article)",
+              "What only your computer reaches: local programs (browsers, design tools), intranet services, tools that need local secrets. Each session gets those of its own computer."
+            ]
+          ]
+        },
+        "p0": "Without it, Claude could reach such tools only by running commands on your computer over ssh; bridged as MCP servers they become Claude’s own tools, with approvals, images and progress as usual.",
         "p1": "The desktop client or [ccdt online](#always-online) hosts your configured MCP servers right on the computer and bridges them to Claude on the server over the existing encrypted channel; multiple desktop windows and `ccdt` on the same computer automatically share one set of MCP processes instead of starting duplicates. Both chat sessions and [ccdt](#ccdt) terminals use them without changing the server’s global Claude Code config.",
         "add": "Add in settings",
         "steps1": [
@@ -552,13 +670,39 @@
           },
           {
             "title": "Add a server",
-            "text": "Choose Command (stdio), URL (HTTP / SSE), or Paste JSON (`{ \"mcpServers\": … }` or a single server). Env vars and headers support `${VAR}` and stay on this computer."
+            "text": "Choose Paste JSON, stdio, Streamable HTTP or SSE for the config you have (see [Which kind to pick](#mcp#kinds) below). Environment variables and headers can reference this computer’s variables with `${NAME}`; secrets stay on this computer."
           },
           {
             "title": "Active right away",
             "text": "It starts as soon as you save and shows Connected with its tool count. Chat sessions already under way pick it up at once, without restarting."
           }
         ],
+        "kinds": "Which kind to pick",
+        "table2": {
+          "head": ["Method", "When to use and example"],
+          "rows": [
+            [
+              "**Paste JSON** (default)",
+              "Most MCP docs give an `mcpServers` JSON snippet—paste it as is (a single server object works too with a name). See the example below."
+            ],
+            [
+              "**stdio**",
+              "A program started by this computer, usually written as `npx …`, `uvx …` or an executable path in docs; enter the full command on one line, e.g. `npx -y @playwright/mcp@latest`."
+            ],
+            [
+              "**Streamable HTTP**",
+              "The URL of an already running MCP service, local or remote—what most remote MCP servers use today; e.g. `http://127.0.0.1:3845/mcp`, with secrets in headers such as `Authorization: Bearer ${TOKEN}` (`${NAME}` expands from this computer’s environment)."
+            ],
+            [
+              "**SSE**",
+              "An older transport—pick it only when the provider’s docs specifically say SSE; e.g. `http://127.0.0.1:3845/sse`."
+            ]
+          ]
+        },
+        "code2": {
+          "label": "Paste JSON example",
+          "text": "{\n  \"mcpServers\": {\n    \"playwright\": {\n      \"command\": \"npx\",\n      \"args\": [\"-y\", \"@playwright/mcp@latest\"]\n    }\n  }\n}"
+        },
         "claude": "Ask Claude to add one",
         "p2": "You can also just tell Claude: it runs `ccdt mcp add` on the session’s computer for you, and changes take effect immediately.",
         "prompts1": {
@@ -583,7 +727,7 @@
           "**New ones are for the current service only**: one added in a service’s window is for that service; one Claude adds is for the service it runs on.",
           "**Switches act on the current service**: each switch in settings turns the entry on or off for this window’s service; entries note “All services” or “Also N other services”.",
           "**Earlier entries are for every service**: turned off on one service, they stay on for the others.",
-          "**In a terminal**: `ccdt mcp add`, `add-json`, `enable` and `disable` act on the current service; add `--all-services` to act on every service."
+          "**In a terminal**: `ccdt mcp add`, `add-json`, `enable` and `disable` act on the current service by default; add `--server <name>` to target another service (`list` and `get` also show that service’s on/off state), or `--all-services` to act on every service."
         ],
         "status": "Status and troubleshooting",
         "list1": [
@@ -593,24 +737,121 @@
           "**Read-only on browser and phone**: “Computer MCPs” shows each online computer’s status; add or edit servers in that computer’s desktop client, with `ccdt mcp`, or by asking Claude.",
           "**Security software**: the client and `ccdt` host upstream processes directly and open no listening port on the computer. If antivirus or a firewall blocks an MCP command, check its protection history; on a work computer, ask your IT first."
         ],
-        "where": "On your computer vs. on the server",
-        "table1": {
-          "head": ["Where", "Best for"],
-          "rows": [
-            [
-              "**On your computer** (here)",
-              "Browser automation, design tools, local apps, intranet services only this computer reaches, or tools needing local secrets."
-            ],
-            [
-              "**On the server** (`claude mcp add`)",
-              "Public APIs, Linux CLI tools, and services background sessions still need while your computer is off."
-            ]
-          ]
-        },
         "note1": {
           "title": "How this differs from port forwarding",
           "text": "Local MCP servers **don’t** need [port forwarding](#forwards) and work even when port forwarding is off—just add them here. Use [port forwarding](#forwards) only when other programs on the server (such as `curl` or a database client) need a TCP port on this computer."
         }
+      }
+    },
+    "built-in-browser": {
+      "title": "Built-in browser (experimental)",
+      "lead": "A full browser in the side panel: yours to use, and Claude can open pages, click and fill in forms there too. You watch it work and take over whenever you like.",
+      "words": "browser web page site built-in browser click screenshot sign in cookie import Chrome sites access take over hand back pointer pick element automation MCP local development localhost",
+      "blocks": {
+        "fig1": "While Claude works: its tabs are a group of their own with a robot mark, the one it works on and the bar below take Claude’s colour, and its pointer is on the page; take over at the bottom right.",
+        "steps1": [
+          {
+            "title": "Open it",
+            "text": "The globe button at the top of the side panel switches between files and the browser. Tabs, the address bar, find in page, zoom, downloads and history work as in any browser.",
+            "action": "Open the browser"
+          },
+          {
+            "title": "Let Claude use it",
+            "text": "Say which page to look at and what to do. Claude uses the browser of the computer the session is on; the panel need not be open."
+          },
+          {
+            "title": "Watch it work",
+            "text": "With the panel open you see its pointer and every step. To do something yourself choose “Take over”, then “Hand back to Claude”."
+          }
+        ],
+        "prompts1": {
+          "title": "Try it",
+          "items": [
+            {
+              "text": "Open https://example.com in the browser and tell me what the page says"
+            },
+            {
+              "text": "Start this project, open its home page in the browser, and check for errors and layout problems"
+            }
+          ]
+        },
+        "together": "Working with Claude",
+        "list1": [
+          "**Tabs apart**: the tabs Claude opened or you let it use are a group of their own on the right, with a robot mark; tabs you open stay on the left. Take one of its tabs to a site not opened to Claude and it comes back to yours. When Claude goes to a new address it does not replace your page: it opens another tab in its group, unless you name the tab to use.",
+          "**Several conversations, one browser**: sign-ins and site permissions are the same for all of them. Each conversation’s Claude works in tabs of its own within Claude’s group, and touches another conversation’s tab only when you tell it to.",
+          "**Point something out to Claude**: choose the pick button right of the address bar, then click a spot on the page; where it is and a picture of it go into the input box, and you say what to change.",
+          "**Take over and hand back**: choose “Take over” in the bar below and Claude waits for you; “Hand back to Claude” lets it go on from the page as you left it.",
+          "**A step that is yours**: for signing in, a CAPTCHA and the like, Claude asks you above the page; choose “Done” when you have done it. Passwords go into the page only, never into the conversation.",
+          "**The panel comes to you**: when Claude in the conversation you are looking at starts using the browser, the panel turns to it, once a turn; close it and it stays closed for that turn. Work in a conversation you are not looking at, or with the panel closed, shows only as a dot on the buttons in the title bar and the panel. When Claude needs you, the panel opens by itself."
+        ],
+        "sites": "Sites and data",
+        "p1": "This computer decides which sites Claude may use. The shield left of the address shows the current site’s state and changes it; “Sites and data” in the “⋯” menu lists every site.",
+        "fig2": "A row a site: the key means a sign-in is kept here, the time beside the robot is when Claude last used it; the three shields are allow, ask and block; the eraser clears what the site has kept here.",
+        "list2": [
+          "**Ask (the default)**: the first time Claude wants a site, you are asked above the page: “This time”, “Always allow”, or ✕ for not this time.",
+          "**Local addresses are allowed**: pages under development, such as `localhost`, are not asked about; files of this computer (`file://`) are asked about every time.",
+          "**Block**: Claude cannot open the site, nor go to it from another page; in the tabs it works in, frames of the site inside other pages are not loaded. Such a frame already in a page of yours before Claude took up the tab is left out of what Claude reads, though its code could still reach it.",
+          "**Your own tabs**: of a tab you have open on a site not opened to Claude, it knows only that the tab is there: not its title, its address or what it shows, and it cannot close it. Claude closes the tabs it opened; one of yours only when its site is open to Claude, and as you would close it: a page with changes not saved asks you first.",
+          "**The main switch**: with “Let Claude use the browser” off, the browser is yours alone.",
+          "**Kept on this computer only**: sign-ins, history and these choices are not sent to the service; each service connection has its own, apart from the browser you normally use."
+        ],
+        "actions1": ["Open Sites and data"],
+        "import": "Import sign-ins from Chrome",
+        "steps2": [
+          {
+            "title": "Open the import",
+            "text": "“Import sign-ins”, at the bottom right of “Sites and data”.",
+            "action": "Open Sites and data"
+          },
+          {
+            "title": "Allow it in Chrome",
+            "text": "In Chrome (144 or later) open `chrome://inspect/#remote-debugging` and turn remote debugging on; come back and choose “Connect”, then allow it when Chrome asks."
+          },
+          {
+            "title": "Tick the sites",
+            "text": "The list shows Chrome’s cookies by site; a key marks those with a sign-in. Tick the ones to bring over and choose “Import”; the rest are not kept."
+          }
+        ],
+        "note1": {
+          "title": "Sign-ins that do not carry over",
+          "text": "Some sites bind a sign-in to the browser it was made in, and its cookies stop working elsewhere; sign in to those once in the built-in browser. The program does not read Chrome’s data files and does not import passwords."
+        },
+        "settings": "Settings",
+        "list4": [
+          "**Where links open**: web links and local addresses (`localhost`) in conversations each go to the system browser or the built-in one, as you choose.",
+          "**Downloads**: where they are saved, and whether you are asked each time. Files Claude downloads can be set to ask, allow or block; when asked, the question is above the page, and Claude is told where its file went. A download that starts in a tab within 20 seconds of Claude’s step there (some sites make the file first and start the download a few seconds later), or in a tab opened from it in that time, counts as Claude’s. Large results it works out (a performance trace, say) are saved there too, under the same setting.",
+          "**Uploads**: before Claude hands a file of this computer to a page, the same ask, allow or block applies.",
+          "**Local addresses**: `localhost` is not asked about by default; that can be turned off.",
+          "**Clear browsing data**: history, site data, the cache, names and passwords given to sites in the browser’s own box (HTTP authentication) and the list of downloads go at once; the downloaded files stay.",
+          "**What pages ask for**: a page asking for the camera, microphone, location or notifications is always refused."
+        ],
+        "actions2": ["Open the browser’s settings"],
+        "protocol": "Full debugging protocol",
+        "p3": "Claude works pages through the browser’s debugging protocol. For a page it has been let onto, all of it is open: clicking, typing, reading the page, pictures of it, its console and network requests, intercepting and rewriting requests, and showing the page as a phone-sized screen, dark mode, another browser’s user agent, time zone or language, or without a network would. These act on that page only; while an emulation is on, what you see in the panel is the page as emulated.",
+        "list5": [
+          "**Closed without the switch**: reading or writing the cookies of sites not opened to Claude, reading every site’s cookies at once, listing or working the service workers of every site, clearing other sites’ data, and browser-wide switches such as turning certificate checks off.",
+          "**Requests a page sends to other sites**: Claude sees the requests, not the cookies they carry to sites not opened to it."
+        ],
+        "warn1": {
+          "title": "Elevated risk when on",
+          "text": "With “Full debugging protocol” on, Claude’s code can read and write the cookies of **every site** (signed-in sessions included) and change the browser’s security switches. Turn it on only when a task needs it and you trust the task, and off again afterwards."
+        },
+        "limits": "How far these limits go",
+        "p4": "The limits on sites, downloads, uploads and the debugging protocol are set on Claude’s browser tools, against its being led astray by what a page says or doing more than was meant. They are **not a sandbox**: the code Claude writes to work a page runs in the desktop program, with the program’s own rights. The real gate is the session’s [permission mode](#approval): every call Claude makes to the browser’s tools passes it; use a mode that approves each call when in doubt.",
+        "list6": [
+          "**Not there yet**: the input box a page opens with `prompt()` (the page gets an error). A window a page opens (“Sign in with …”, say) becomes a new tab that stays in touch with the page that opened it, and closes itself when the sign-in is done.",
+          "**PDFs**: opened in the browser’s own viewer, for you to read as usual. Claude cannot read their words as text: it sees the part in view in a screenshot, goes to a page of it or scrolls on; when it needs the whole file it can download the PDF to this computer (as your setting for downloads allows).",
+          "**The clipboard**: the system clipboard is yours and is not given to Claude; it moves text between pages by reading and filling in.",
+          "**In the background**: Claude works a page as usual while the window is minimized, put away in the tray or behind another. This was checked on Windows; with the screen locked or the display asleep, and on macOS and Linux, it has not been checked yet."
+        ],
+        "how": "How Claude gets it",
+        "p2": "The built-in browser is an [MCP](#mcp) server this computer comes with, named `browser`, with nothing to set up: while the desktop program is connected, Claude has its tools in the sessions on this computer.",
+        "list3": [
+          "**The desktop program must be running**: the browser is part of it; a computer that only runs [ccdt online](#always-online) has none. Sessions opened in a ccdt terminal can use it too; site prompts and handoffs appear in the program’s panel.",
+          "**Approvals as usual**: Claude’s calls to the browser’s tools are still approved by the session’s [permission mode](#approval); allow, ask and block for sites are one more check, of this computer’s own.",
+          "**The built-in one wins a shared name**: a server named `browser` set up under “MCP (this computer)” is not connected while the built-in browser is on.",
+          "**It says what it is**: by default the browser does not pass itself off as another one; a few sites may refuse a sign-in here because of that. Having Claude emulate another device while debugging a page affects that page only."
+        ]
       }
     },
     "always-online": {
@@ -706,8 +947,12 @@
           }
         ],
         "note1": {
-          "title": "One session takes input in one place at a time",
-          "text": "While the terminal is open, the client shows what it is doing and its input box is greyed out; close the terminal to carry on talking in the client."
+          "title": "While a session is open in a terminal",
+          "text": "The client shows which computer the terminal is open on and what it’s doing. A message written here goes to that terminal, as if typed there, except that a leading `!` stays text rather than running a command there; while the terminal is idle you can also compact it from here. While the terminal waits for a choice, has a menu open, or has something typed, it isn’t sent: see to it there. Choose “Continue here” to close that terminal and carry on here; the ccdt there stands by, keeping its computer online, and Enter takes the session back."
+        },
+        "tip2": {
+          "title": "Write a message locally: Ctrl+]",
+          "text": "With the server far away, every key in Claude Code waits a round trip, Chinese input most of all. Press `Ctrl+]` in ccdt for its own box at the bottom: write the whole message there, then Enter sends it, as this window’s box does. Claude goes on above it meanwhile. `Ctrl+]` again closes it. `ccdt config` can make the key `F2` or turn the box off (`ccdt.compose`), and have ccdt start with the box open (`ccdt.composeOpen`)."
         },
         "commands": "Common commands",
         "table1": {
@@ -716,7 +961,7 @@
             ["`ccdt`", "Run in a project folder: continues the latest session, or starts one"],
             ["`ccdt -r`", "Pick one of this project’s sessions"],
             ["`ccdt new`", "Start a session"],
-            ["`ccdt usage`", "Quota and usage figures"],
+            ["`ccdt usage`", "Quota and usage figures; `--here` for this computer’s alone"],
             ["`ccdt config`", "View and change settings"],
             ["`ccdt upgrade`", "Upgrade the server and ccdt"]
           ]
@@ -726,7 +971,9 @@
         ]
       },
       "news": {
-        "list1": "The desktop client comes with ccdt"
+        "list1": "The desktop client comes with ccdt",
+        "note1": "A session open in a terminal takes messages from anywhere, or can be continued anywhere",
+        "tip2": "Ctrl+] in ccdt opens a box for writing a message locally, without waiting on the network for each key"
       }
     },
     "agents": {
@@ -756,7 +1003,10 @@
               "`ccdt status <session>`",
               "What it’s doing, what it’s waiting for, how far its task list is"
             ],
-            ["`ccdt tell <session> \"…\"`", "Add an instruction on the way"],
+            [
+              "`ccdt tell <session> \"…\"`",
+              "Add an instruction on the way; with `--queue`, after this turn"
+            ],
             ["`ccdt wait <session>`", "Wait until the turn ends"],
             [
               "`ccdt approve` · `deny`",
@@ -772,8 +1022,8 @@
     },
     "acp": {
       "title": "In an editor (ACP)",
-      "lead": "Zed, JetBrains, acpx and other tools that speak ACP use the server’s Claude in the editor once ccdt acp is set up as an agent.",
-      "words": "ACP Zed JetBrains acpx editor IDE",
+      "lead": "Zed, JetBrains, T3 Code, acpx and other tools that speak ACP use the server’s Claude in the editor once ccdt acp is set up as an agent.",
+      "words": "ACP Zed JetBrains T3 Code acpx editor IDE MCP session tools",
       "blocks": {
         "code1": {
           "label": "Zed: settings.json",
@@ -785,9 +1035,11 @@
         },
         "list1": [
           "Sessions go to the project of the folder the editor has open, and show here too.",
+          "MCP servers (stdio, Streamable HTTP or SSE) that the editor provides are available only in the session it starts or loads; while the editor stays connected, the same session opened in another window can use them too. Loading the session again replaces the list. Closing the session or disconnecting the editor removes these servers. Headers and environment variables stay in memory on the computer running ccdt acp. Sessions on the server itself don’t take them and keep using the server’s own MCP configuration.",
           "Approvals become the editor’s permission requests; the model, effort and approval mode are picked in the editor.",
-          "Claude’s task list goes to the editor as ACP’s plan, shown where the editor supports it.",
-          "ACP has no questions: Claude’s question shows as its reply, and your next message is the answer.",
+          "Claude’s task list goes to the editor as ACP’s plan; how full the context is and the session’s estimated cost so far as its usage update; and the tokens each turn took with that turn’s answer. Shown where the editor supports them.",
+          "Images sent from the editor are saved on this computer for Claude to read through the execution channel, and so are the files the editor attaches to a prompt over 16,000 characters (the whole prompt where that is not enough), like pasted screenshots in the desktop client, also for a loaded session on another computer; images returned by tools go back to the editor too.",
+          "When Claude asks a question, an editor that supports forms (ACP elicitation) shows one to answer in; otherwise the question shows as its reply, and your next message is the answer.",
           "Nothing can be added to a turn under way; to steer, cancel and send again."
         ],
         "note1": {
@@ -805,8 +1057,9 @@
           "**Use `ccdt` when the 5-hour quota is tight**: the desktop client runs through the official Agent SDK. Community measurements put the share of the same use counted against the 5-hour quota at about twice that of the interactive CLI; the weekly quota is not affected. See [how ccdt is best used](#ccdt).",
           "**Quota beside the input box**: turn it on in [Appearance](settings:appearance). It shows the 5-hour and the whole account’s weekly use; when the model in use has a weekly limit of its own that is further used (such as Fable on Max), that one is shown instead, named after the model.",
           "**Fast mode doesn’t use the plan’s quota**: on a subscription it is charged straight to extra usage; see [Fast mode](#model-settings#fast).",
-          "**The call log**: each request’s model, tokens and equivalent cost; the amounts are estimated at API prices, not a bill.",
-          "**The quota is empty**: it comes from a run of Claude Code; send a message, or refresh on the account page."
+          "**The call log**: each request’s model, tokens and equivalent cost; the amounts are estimated at API prices, not a bill. With more than one computer in use, you can filter by computer and see what each accounts for.",
+          "**The quota is empty**: it comes from a run of Claude Code; send a message, or refresh on the account page.",
+          "**No quota with an API key**: it is billed by usage and no plan quota applies; the quota’s place shows the estimated cost instead. See [paying by usage with an API key](#account#api-key)."
         ],
         "actions1": ["Account and quota"]
       }
@@ -814,7 +1067,7 @@
     "account": {
       "title": "Claude account",
       "lead": "The account signs in on the server; every computer, browser and ccdt shares it.",
-      "words": "sign in sign out log in log out account setup token subscription authorize",
+      "words": "sign in sign out log in log out account setup token subscription authorize API key billed by usage switch",
       "blocks": {
         "list1": [
           "**Ordinary sign-in**: open the official authorization page and paste back the code it gives.",
@@ -825,7 +1078,20 @@
           "title": "Where the server is, is where you use it from",
           "text": "Every request leaves from the server. Use a server in a supported region with an ordinary origin; see the [account notes](https://github.com/sun168567/cc-desk-tunnel/blob/main/docs/account.md)."
         },
-        "actions1": ["Account and quota"]
+        "actions1": ["Account and quota"],
+        "api-key": "Paying by usage with an API key",
+        "apiKey": "Paste an API key from the Claude Console (starting with `sk-ant-api`) in the API key section of “Account and quota”; it can be kept beside the subscription sign-in. “In use” at the top of the page switches between the two, signing out of neither.",
+        "apiKeyList": [
+          "**When it applies**: a switch affects conversations and terminals started afterwards; one already running keeps the credential it started with.",
+          "**How it is billed**: with an API key you pay by usage and no plan quota applies. The account page shows the estimated cost of today and the last 7 days, and the input box shows this session’s; the Claude Console’s bill is what counts.",
+          "**No question in the terminal**: a terminal opened by `ccdt` uses the key too, without asking whether to use this API key.",
+          "**Where it is kept**: on the server only; only its last 4 characters are shown. Removing it goes back to the subscription sign-in, and does not revoke it in the Claude Console.",
+          "**From a terminal**: `ccdt account` shows, adds, switches and removes it; see [ccdt](#ccdt)."
+        ],
+        "apiKeyActions": ["Open account and quota", "Using ccdt"]
+      },
+      "news": {
+        "api-key": "An API key, billed by usage, can be kept beside the subscription sign-in and switched to at any time."
       }
     },
     "settings": {
@@ -899,10 +1165,24 @@
             ]
           ]
         },
-        "actions1": ["Open CLI settings"]
+        "actions1": ["Open CLI settings"],
+        "version": "Using another version of Claude Code",
+        "p2": "The Claude Code bundled with the service is tested with each release and used by default. To try features or models of a newer version first, install a custom version at the top of [CLI settings](settings:claude) (services deployed with Docker):",
+        "list1": [
+          "**Install**: the newest version on npm in one click, or a version you type. There is one custom version; a new one replaces it.",
+          "**Choose**: “Conversations use” is for sessions in the client and the browser, “Terminals use” for terminals opened with `ccdt`, each on its own. Sessions started afterwards use it; running ones are not affected. A session can switch versions and carry on: both read and write the same history.",
+          "**Go back**: switch back to the bundled version, or uninstall the custom one, at any time; the bundled version always stays.",
+          "**In a terminal**: `ccdt config claude.custom latest` installs the newest (or give a version number), `none` uninstalls; `ccdt config claude.chat custom` and `claude.terminal` choose.",
+          "**Kept**: it is installed in the service’s data directory, takes about 800 MB, and stays through restarts and upgrades of the service. A version replaced or uninstalled is cleared when the service next starts. Claude Code’s own auto-update stays off: the version changes only when you install one."
+        ],
+        "note1": {
+          "title": "A custom version is not tested with this service",
+          "text": "When Claude Code changes how it records conversations, its hooks or how it is controlled, messages may show wrongly or approvals fail. If something goes wrong, switch back to the bundled version first. Signing in and out always uses the bundled version."
+        }
       },
       "news": {
-        "tip2": "The interface comes in English too, following the system"
+        "tip2": "The interface comes in English too, following the system",
+        "p2": "Install a custom version of Claude Code, chosen separately for conversations and terminals"
       }
     },
     "context": {
@@ -941,7 +1221,7 @@
           "**Context at least**: a small session isn’t dear even read at full price, and isn’t worth compacting.",
           "**Compaction is a real request**: it counts against the quota, and the summary loses detail. If you’re only away a short while, you don’t need it.",
           "**When it is off**, the session reminds you as the cache is about to expire, and you decide whether to compact. For a long session whose cache has already expired, switch to a cheaper model before compacting, or just start a new one.",
-          "Sessions in `ccdt` are compacted by Claude Code itself: with the switch and context size set here, at a fixed time of about 54 minutes."
+          "Sessions in `ccdt` are first compacted by Claude Code itself: with the switch and context size set here, at a fixed time of about 54 minutes; what it leaves the service compacts at about 56 minutes by entering /compact in the terminal, not while it is answering, has a menu open, or has something typed."
         ],
         "window": "Compaction when the context is nearly full",
         "p5": "This is something else: when a session grows close to the model’s context limit, Claude Code compacts it on its own and carries on. “Auto-compact context” in [CLI settings](settings:claude) controls it; it is on by default.",
@@ -1067,7 +1347,7 @@
     "memory": {
       "title": "Memory and instructions",
       "lead": "Each of Claude’s sessions starts blank, and learns your habits from instruction files and auto memory. Where they are decides what Claude remembers.",
-      "words": "memory auto memory CLAUDE.md AGENTS.md global instructions instruction file remember forget reply language attribution git commit PR",
+      "words": "memory auto memory CLAUDE.md AGENTS.md global instructions instruction file remember forget reply language attribution git commit PR shared memory same project several computers repository link memory group",
       "blocks": {
         "table1": {
           "head": ["", "Where it is, and who reads it"],
@@ -1099,13 +1379,38 @@
         "auto": "Auto memory",
         "list1": [
           "As it works, Claude notes the ways you corrected it, your preferences and how the project stands, and reads them at the start of the next session.",
-          "**Kept by project**: the sessions of one project folder on one computer share them; each plain session has its own. A session that has been used and is moved to another project keeps the memory of the project it came from.",
+          "**Kept by project**: sessions of the same project folder on one computer share one memory; each plain session has its own. One project on several computers can share one, [below](#memory#shared). A session moved to another project after it was talked in keeps the old project’s memory, unless the new one shares a memory with other projects.",
           "To have it remember something, say “remember: …”; if it got something wrong, say “delete what you remember about …”.",
           "“Tidy memory in the background” merges and tidies the memory there is while idle. With “Auto memory” off, Claude neither reads nor writes these notes."
         ],
         "note1": {
           "title": "When a change to the instructions applies",
           "text": "Instructions are read once, at the start of a session. A session under way doesn’t see a change; it applies after compaction or in a new session."
+        },
+        "shared": "One memory for the same project on several computers",
+        "p2": "A project you have in a folder on your work computer and in another at home used to have two memories. The server now knows them for one project, and their sessions read and write the same memory.",
+        "list3": [
+          "**Found by itself**: projects whose Git repository has the same `origin` address, on any computer, worktrees included, share one memory. Projects without a remote don’t.",
+          "**Linked by hand**: choose “Memory…” in a project’s menu in the sidebar to link it to the memory of another project, also one of a computer that is offline. You can unlink it there too: it then gets a memory of its own, a copy of the shared one, and no longer shares by repository.",
+          "**One session**: “Use another project’s memory…” in a session’s menu has that session, a plain one for example, use a project’s memory.",
+          "**Told when it happens by itself**: when a project of this computer starts sharing its memory because of its address, the notifications (the bell) say so once; click it to open that project’s “Memory…”, where you can undo it.",
+          "**In a terminal**: `ccdt memory` shows the memory of the project the folder is in and whom it is shared with; `ccdt memory link <project>` links it, `ccdt memory unlink` undoes that, and `ccdt memory use <project> --session <session>` chooses for one session. ccdt says so in a line when it opens a session whose memory is shared.",
+          "A project that joins brings its memory along: files are merged by name, the newer of two with the same name keeps it and the other is kept under another name; the old memory stays as it was. It applies from the next run.",
+          "Paths and tools a shared memory mentions may hold on one computer only: Claude checks them on the computer it works on before using them.",
+          "When the index, `MEMORY.md`, is over 200 lines or 25 KB, a session can’t read it whole at its start; “Memory…” says so, and Claude can tidy it up."
+        ],
+        "actions2": ["Show the memory of the current session’s project"],
+        "prompts1": {
+          "title": "Say this in a session of a project that shares its memory",
+          "items": [
+            {
+              "text": "Remember: this project builds with npm run build on every computer"
+            },
+            {
+              "text": "Please tidy up this project’s auto memory: its index, MEMORY.md, is too long to be read whole at the start of a session. Merge duplicate and outdated entries, move details into topic files, and keep the index to one short line per entry, 150 lines at most.",
+              "note": "When the index is too long"
+            }
+          ]
         },
         "habits": "Reply language and Git habits",
         "list2": [
@@ -1116,13 +1421,14 @@
         "actions1": ["Open Global instructions", "Open CLI settings"]
       },
       "news": {
-        "p0": "Sync a project’s instructions and skills to the server"
+        "p0": "Sync a project’s instructions and skills to the server",
+        "p2": "One memory for the same project on several computers"
       }
     },
     "execution": {
       "title": "Running on your computer",
       "lead": "Claude reads files, changes files and runs builds on your computer by running commands over the execution channel. The shell, the command output limit and the connection waits decide how smoothly that goes.",
-      "words": "shell powershell git bash command output truncated limit tool search mcp artifact connection wait timeout domain controller security software",
+      "words": "shell powershell git bash command output truncated limit background service bg watch dev server long-lived tool search mcp artifact connection wait timeout domain controller security software",
       "blocks": {
         "shell": "Shell: PowerShell or Git Bash",
         "list1": [
@@ -1137,6 +1443,11 @@
           "When a command’s output goes over the limit, the rest is saved to a file, and Claude sees only the start and where the file is, to read it next.",
           "Raise it when build logs and test results are often truncated and Claude keeps going back to the files. The higher the limit, the more context each output takes and the faster a session grows.",
           "4K to 128K characters; 30K by default."
+        ],
+        "long-lived": "Processes that stay running",
+        "list5": [
+          "When a single `ssh` command finishes or the network blips, the execution channel cleans up the child processes it started rather than leaving them behind.",
+          "For dev servers, watchers or other agents that run for a long time, have Claude start them as [background services](#bg-services): held by the client on this computer, they keep running across turns, reconnects and server upgrades, and end cleanly when you sign out or quit the client."
         ],
         "tools": "Tool search and Artifacts",
         "list3": [
@@ -1213,6 +1524,7 @@
             ["`ApprovalRequested`", "Waiting for approval, including of a plan"],
             ["`QuestionAsked`", "Claude asks a question and waits for your answer"],
             ["`TerminalWaiting`", "A `ccdt` terminal waits for you to confirm"],
+            ["`TerminalTurnEnded`", "Claude in a `ccdt` terminal has replied"],
             ["`WaitResolved`", "One of the waits above was answered, or the run ended"],
             ["`BackgroundOnly`", "The turn is answered; only background tasks are left"],
             ["`RunError`", "A run hit an error"],
@@ -1284,7 +1596,7 @@
     "background": {
       "title": "Background and notifications",
       "lead": "Closing the window doesn’t disconnect; you’re told when a task is done or needs you, on your phone too if you like.",
-      "words": "tray background notification disconnect reconnect sleep several servers window push phone mute silence computer quiet",
+      "words": "tray background notification disconnect reconnect sleep several servers window push phone mute silence computer quiet service identity name colour icon tell apart switch",
       "blocks": {
         "list1": [
           "**Closing the window only sends it to the tray**: the connection and tasks go on; right-click the tray icon and choose “Quit” to disconnect. While connected, the computer doesn’t go to sleep on its own.",
@@ -1292,6 +1604,8 @@
           "**A dropped network needs nothing from you**: the client reconnects by itself, and tasks go on on the server. A task stops only after the computer has been offline for 5 minutes; when back, click “Continue”.",
           "**Several servers**: one window each, with their own credentials, drafts and scheduled tasks."
         ],
+        "identity": "Telling servers apart",
+        "p3": "In [Settings › Service identity](settings:identity), give a server a name, a colour and an icon. They are kept on the server, so every client (browsers and phones too) and ccdt show the same: a strip of its colour along the top of the window, its icon at the top of the left bar, and its name before the title of ccdt terminal tabs. Click the icon in the left bar to go to another server’s window, or sign in to a new one.",
         "actions1": ["Notification settings", "Plugin settings"],
         "push": "Push to your phone",
         "p1": "Away from the computer, a [plugin](#plugins) pushes approvals, questions and finished tasks to your phone. Plugins run on the server and are shared by every device; a session you’re looking at on the computer isn’t pushed. What each plugin pushes can be switched off event by event in its settings.",
@@ -1302,14 +1616,18 @@
           "**From ccdt too**: `ccdt mute <session>` and `ccdt unmute <session>`, for dispatched sessions that shouldn’t disturb anyone."
         ],
         "quiet-devices": "Silence a computer here",
+        "terminal": "With ccdt",
+        "p2": "When Claude in a terminal has replied, or the terminal waits for you to confirm, you’re notified and plugins push it too, unless the ccdt window is in front. Commands left running in the background don’t hold it back: you’re told once Claude has replied, and again when it replies after a command finishes.",
         "list3": [
           "**Quiet one computer on this client**: right-click its name under “Other computers” in the sidebar, toggle it from its session menu, or switch it off in [Settings → Notifications](settings:notifications). No alert pops up here and the unread count doesn’t rise, while entries stay in the notification list.",
           "**Unlike session mute**: this preference stays on the current client (shared across this desktop’s windows, separate per browser) and affects only here; other clients and server-side phone push plugins are unaffected. Click the crossed-out bell beside the computer’s name to resume."
         ]
       },
       "news": {
+        "identity": "Name, colour and icon for each server, to tell them apart at a glance",
         "mute": "Mute a session; push approvals and finished work to your phone",
-        "quiet-devices": "Stop one computer’s sessions from alerting or counting as unread here"
+        "quiet-devices": "Stop one computer’s sessions from alerting or counting as unread here",
+        "terminal": "Notifications and pushes with ccdt too"
       }
     },
     "upgrade": {
@@ -1375,7 +1693,7 @@
             ["Versions don’t match", "Upgrade one side as the message says"],
             [
               "The SSH service couldn’t start, or was blocked",
-              "Most often antivirus software quarantined the bundled sshd.exe or PowerShell; look at its protection history first"
+              "Most often antivirus software quarantined the bundled ccdt-sshd.exe or PowerShell; look at its protection history first"
             ],
             [
               "The execution channel isn’t ready",
@@ -1483,6 +1801,7 @@
   },
   "unable": {
     "sync": "Select a session of a project on your computer first; desktop client only",
-    "session": "Select a session first"
+    "session": "Select a session first",
+    "project": "First select a session of a project"
   }
 }

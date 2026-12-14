@@ -16,6 +16,37 @@
     "heading": "Connection waits",
     "resetDetail": "Takes effect on the next connection; no need to change while connecting works"
   },
+  "claudeVersions": {
+    "heading": "Claude Code version",
+    "intro": "Besides the bundled version you can install one custom version, and choose which one conversations and terminals use. Changes apply to sessions started afterwards.",
+    "unavailable": "This installation runs only the bundled version.",
+    "bundled": "Bundled version",
+    "bundledDetail": "Released and tested with this service",
+    "custom": "Custom version",
+    "customDetail": "Not tested with this service; switch back to the bundled version if something goes wrong",
+    "none": "Not installed",
+    "remove": "Uninstall",
+    "latest": "Newest upstream",
+    "latestDetail": "The newest version on npm is {{version}}",
+    "latestUnknown": "Not looked up yet",
+    "checking": "Looking up the newest version…",
+    "installLatest": "Install newest",
+    "installVersion": "Install {{version}}",
+    "upToDate": "Up to date",
+    "specific": "Install a version",
+    "specificDetail": "Replaces the custom version there is",
+    "install": "Install",
+    "installing": "Installing {{version}}; this takes a few minutes",
+    "chat": "Conversations use",
+    "chatDetail": "Sessions in the client and the browser",
+    "terminal": "Terminals use",
+    "terminalDetail": "Terminal sessions opened with ccdt",
+    "bundledOption": "Bundled {{version}}",
+    "customOption": "Custom {{version}}",
+    "installed": "Installed {{version}}",
+    "installingState": "Installing",
+    "specificPlaceholder": "e.g. {{version}}"
+  },
   "idle": {
     "enabled": {
       "title": "Auto compaction",
@@ -210,11 +241,11 @@
   "section": {
     "general": {
       "name": "General",
-      "words": "window tray background startup plain session folder history cache usage clean approval bypass permissions"
+      "words": "window tray background background services startup plain session folder history cache usage clean approval bypass permissions"
     },
     "appearance": {
       "name": "Appearance",
-      "words": "theme dark light work steps reply summary session bar input quota usage first token speed cache"
+      "words": "theme dark light work steps reply summary session bar input queue Enter quota usage first token speed cache"
     },
     "connection": {
       "name": "Connection",
@@ -226,7 +257,11 @@
     },
     "mcp": {
       "name": "MCP (this computer)",
-      "words": "MCP tools stdio HTTP SSE local Playwright browser server ccdt"
+      "words": "MCP tools stdio Streamable HTTP SSE local Playwright browser server ccdt"
+    },
+    "browser": {
+      "name": "Built-in browser",
+      "words": "browser web page search engine links downloads uploads cookie sign in import Chrome sites access history clear debugging protocol CDP Claude"
     },
     "mcpBrowser": {
       "name": "Computer MCPs",
@@ -238,7 +273,7 @@
     },
     "shortcuts": {
       "name": "Shortcuts",
-      "words": "keyboard key combination hotkey back forward sidebar zoom"
+      "words": "keyboard key combination hotkey back forward sidebar zoom queue"
     },
     "context": {
       "name": "Context and cache",
@@ -262,7 +297,7 @@
     },
     "claude": {
       "name": "CLI settings",
-      "words": "auto compaction thinking fast mode memory checkpoints cache language model fallback attribution tool search"
+      "words": "auto compaction thinking fast mode memory checkpoints cache language model fallback attribution tool search version upgrade update custom latest"
     },
     "instructions": {
       "name": "Global instructions",
@@ -279,6 +314,10 @@
     "usage": {
       "name": "Plan usage",
       "words": "subscription usage quota period stats reset auto read quota"
+    },
+    "identity": {
+      "name": "Service identity",
+      "words": "name colour color icon avatar mark tell apart several services containers window title ccdt terminal tab"
     }
   },
   "scope": {
@@ -348,21 +387,18 @@
     "addConfirm": "Add",
     "mode": {
       "label": "Add method",
-      "stdio": "Command",
-      "url": "URL",
       "json": "Paste JSON"
     },
     "name": "Name",
-    "nameDetail": "Letters, digits, _ or -, starting with a letter or digit, no __, max 48 chars.",
-    "command": "Command",
-    "args": "Arguments (optional)",
+    "command": "Start command",
+    "moreOptions": "More options",
     "cwd": "Working directory (optional)",
     "env": "Environment variables (optional)",
-    "envDetail": "One KEY=VALUE per line; ${VAR} works.",
-    "transport": "Transport",
+    "envDetail": "One KEY=VALUE per line; ${NAME} expands from this computer’s environment.",
     "url": "URL",
     "headers": "Headers (optional)",
-    "headersDetail": "One Name: Value per line; ${VAR} works.",
+    "headersPlaceholder": "Name: Value",
+    "headersDetail": "One Name: Value per line; ${NAME} expands from this computer’s environment.",
     "json": "JSON configuration",
     "jsonDetail": "{ \"mcpServers\": … } or a single server.",
     "jsonName": "Name (only for a single server object)",
@@ -404,6 +440,10 @@
     "connection": {
       "title": "Connection lost",
       "detail": "The connection to the service dropped unexpectedly"
+    },
+    "memory": {
+      "title": "Memory shared",
+      "detail": "A project on this computer starts sharing its memory with others of the same repository; said once per project, in the list only"
     },
     "heading": "Notifications",
     "intro": "While the window isn’t in front, system notifications tell you what you need to know; clicking one goes back to its session. Plugins can push to your phone too. The session you’re looking at raises neither.",
@@ -498,6 +538,10 @@
     "background": "Keep running when the window closes",
     "backgroundDetail": "Closing the window only sends it to the tray and tasks go on; choose “Quit” in the tray to end it"
   },
+  "bg": {
+    "heading": "Background services",
+    "allow": "Allow Claude to start background services"
+  },
   "sessions": {
     "heading": "Sessions",
     "folder": "Folder for plain sessions",
@@ -512,7 +556,10 @@
   "input": {
     "heading": "Input box",
     "quota": "Show quota beside the input box",
-    "quotaDetail": "How much of the 5-hour and weekly quota is used; click it for account and quota"
+    "quotaDetail": "How much of the 5-hour and weekly quota is used; click it for account and quota",
+    "enter": "Enter while Claude works",
+    "enterDetail": "{{key}} or holding the send button: {{other}}",
+    "enterDetailHold": "Holding the send button: {{other}}"
   },
   "signIn": {
     "heading": "Sign-in",
@@ -535,6 +582,7 @@
       "newSession": "New session",
       "settings": "Open settings",
       "find": "Find in conversation",
+      "queueSend": "Send the other way while Claude works",
       "cycleMode": "Switch approval mode",
       "toggleFiles": "Open or close the file panel",
       "zoomIn": "Zoom in",
@@ -687,6 +735,7 @@
       "ApprovalRequested": "Approval needed",
       "QuestionAsked": "Claude asks a question",
       "TerminalWaiting": "Terminal waiting",
+      "TerminalTurnEnded": "Terminal replied",
       "WaitResolved": "Wait resolved",
       "BackgroundOnly": "Only background tasks left",
       "RunError": "Run error",
@@ -737,5 +786,28 @@
     "badge": "Show a badge at the icon’s top right",
     "badgeText": "Badge text",
     "badgeHint": "Up to 3 characters"
+  },
+  "identity": {
+    "intro": "With several services in use at once, a name, colour and icon tell them apart: at the top left of the window, in a strip along its top, in its title and in the tab of a ccdt terminal.",
+    "name": "Name",
+    "namePlaceholder": "e.g. M2-dev",
+    "color": "Colour",
+    "colors": {
+      "violet": "Violet",
+      "blue": "Blue",
+      "cyan": "Cyan",
+      "green": "Green",
+      "lime": "Lime",
+      "yellow": "Yellow",
+      "orange": "Orange",
+      "red": "Red",
+      "pink": "Pink",
+      "gray": "Grey"
+    },
+    "mark": "Icon",
+    "markDetail": "One or two letters or an emoji; empty takes the name’s first letter",
+    "previewWhere": "Top left of the window",
+    "save": "Save",
+    "clear": "Remove identity"
   }
 }

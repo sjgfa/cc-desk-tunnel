@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { EventPayload, Session } from '@cc-desk-tunnel/protocol';
 import { Plugins } from '../src/plugins.ts';
+import { until } from './fixtures/wait.ts';
 import { EVENTS_VERSION, ServiceEvents } from '../src/service-events.ts';
 import type { ServiceEvent } from '../src/service-events.ts';
 
@@ -113,6 +114,73 @@ test('a muted session, or one a window in front of the user shows, is not told o
   );
 });
 
+test('a terminal whose Claude said what it had to, or waits for a choice, is told of unless it is in front of the user', () => {
+  const heard: string[] = [];
+  const notices: string[] = [];
+  const session = { id: randomUUID(), title: '会话', projectPath: '/p' } as Session;
+  let [wanted, attended] = [true, false];
+  const events = new ServiceEvents(
+    () => ({ session, metrics: null, quota: { rateLimits: null } as never }),
+    () => wanted,
+    () => attended,
+    (event) => heard.push(event.hook_event_name),
+    (sessionId, kind) => notices.push(`${sessionId === session.id ? '' : '?'}${kind}`),
+  );
+  const terminal = randomUUID();
+  const activity = (activity: 'idle' | 'working' | 'waiting') =>
+    events.observe({
+      sessionId: session.id,
+      runId: terminal,
+      sequence: 1,
+      createdAt: new Date().toISOString(),
+      payload: {
+        type: 'run.status',
+        status: 'running',
+        surface: 'terminal',
+        activity,
+        connectionId: randomUUID(),
+      },
+    });
+  // Opened at rest: nothing ended. A turn, a wait in another, and a turn its user stopped while it waited.
+  for (const step of [
+    'idle',
+    'working',
+    'idle',
+    'working',
+    'waiting',
+    'working',
+    'idle',
+    'working',
+    'waiting',
+    'idle',
+  ] as const)
+    activity(step);
+  assert.deepEqual(heard, [
+    'TerminalTurnEnded',
+    'TerminalWaiting',
+    'WaitResolved',
+    'TerminalTurnEnded',
+    'TerminalWaiting',
+    'WaitResolved',
+  ]);
+  assert.deepEqual(notices, ['done', 'waiting', 'done', 'waiting']);
+  // Clients are told with no plugin there; nobody is while the terminal is in front of the user, or the session muted.
+  wanted = false;
+  activity('working');
+  activity('idle');
+  attended = true;
+  activity('working');
+  activity('waiting');
+  activity('working');
+  activity('idle');
+  attended = false;
+  session.muted = true;
+  activity('working');
+  activity('idle');
+  assert.equal(heard.length, 6);
+  assert.deepEqual(notices, ['done', 'waiting', 'done', 'waiting', 'done']);
+});
+
 test('an event is not made while no plugin is there, and one that cannot be made leaves the run alone', (t) => {
   let wanted = false;
   let asked = 0;
@@ -166,14 +234,7 @@ function plugin(
 const node = (script: string, more: object = {}) => [
   { hooks: [{ type: 'command', command: process.execPath, args: [script], ...more }] },
 ];
-async function until<T>(read: () => T | undefined, what: string) {
-  for (const deadline = Date.now() + 10_000; Date.now() < deadline;) {
-    const value = read();
-    if (value !== undefined) return value;
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-  throw new Error(`Never: ${what}`);
-}
+
 function fixture(t: TestContext) {
   const data = mkdtempSync(join(tmpdir(), 'ccdt-plugins-'));
   t.mock.method(console, 'error', () => {});

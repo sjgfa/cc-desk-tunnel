@@ -7,6 +7,7 @@ import {
   useState,
 } from 'react';
 import type { ClipboardEvent, KeyboardEvent } from 'react';
+import { MESSAGE_LIMIT } from '@cc-desk-tunnel/protocol';
 import { fileName, pieces, quote } from './attachments.ts';
 import { t as say, useT } from './i18n.ts';
 import { isPicture, localPicture } from './links.ts';
@@ -14,8 +15,9 @@ import { PictureDialog } from './Picture.tsx';
 
 export type MessageInputHandle = {
   focus: () => void;
-  // Puts files in where the caret is, each as its quoted path.
-  insert: (paths: string[]) => void;
+  // Puts files in where the caret is, each as its quoted path, with `where` after it: on which computer, when that is
+  // not the session's.
+  insert: (paths: string[], where?: string) => void;
 };
 
 type Props = {
@@ -30,7 +32,7 @@ type Props = {
   onPaste: (event: ClipboardEvent<HTMLElement>) => void;
 };
 
-const limit = 16000;
+const limit = MESSAGE_LIMIT;
 
 // A browser can put no files in a message: the box there is plain text.
 const PlainInput = forwardRef<MessageInputHandle, Props>(function PlainInput(
@@ -43,11 +45,13 @@ const PlainInput = forwardRef<MessageInputHandle, Props>(function PlainInput(
     ref,
     () => ({
       focus: () => box.current?.focus(),
-      insert(paths) {
+      insert(paths, where = '') {
         const at = box.current?.selectionStart ?? value.length;
         const before = value.slice(0, at);
         const lead = before && !/\s$/.test(before) ? ' ' : '';
-        onChange(`${before}${lead}${paths.map(quote).join(' ')} ${value.slice(at)}`);
+        onChange(
+          `${before}${lead}${paths.map((path) => quote(path) + where).join(' ')} ${value.slice(at)}`,
+        );
         box.current?.focus();
       },
     }),
@@ -226,7 +230,7 @@ const RichInput = forwardRef<MessageInputHandle, Props>(function RichInput(
         element.focus();
         if (!element.contains(getSelection()?.anchorNode ?? null)) caretAtEnd(element);
       },
-      insert(paths) {
+      insert(paths, where = '') {
         const element = box.current!;
         const at = caret.current;
         element.focus();
@@ -240,7 +244,9 @@ const RichInput = forwardRef<MessageInputHandle, Props>(function RichInput(
         const range = getSelection()!.getRangeAt(0);
         before.setEnd(range.startContainer, range.startOffset);
         const lead = textOf(before.cloneContents());
-        put(`${lead && !/\s$/.test(lead) ? ' ' : ''}${paths.map(quote).join(' ')} `);
+        put(
+          `${lead && !/\s$/.test(lead) ? ' ' : ''}${paths.map((path) => quote(path) + where).join(' ')} `,
+        );
       },
     }),
     [value, onChange, windows],

@@ -38,6 +38,10 @@ const said: [ReturnType<typeof phrase>, string][] = [
     `服务端同时最多进行 ${4} 个运行或终端（按服务器内存估算，可用 PROXY_MAX_RUNS 调整）。请等其他任务结束后再试。`,
   ],
   [
+    phrase('service:memory', { free: 212 }),
+    `服务器可用内存只剩 ${212} MB，不够再开一个 Claude Code。请等其他任务结束后再试。`,
+  ],
+  [
     phrase('service:account.tokenSaveFailed', { detail: 'EACCES' }),
     `无法保存 setup token：${'EACCES'}`,
   ],
@@ -55,6 +59,10 @@ const said: [ReturnType<typeof phrase>, string][] = [
   [
     phrase('service:account.tokenNotSaved', { detail: 'EACCES' }),
     `令牌已生成但无法保存：${'EACCES'}`,
+  ],
+  [
+    phrase('service:account.apiKeySaveFailed', { detail: 'EACCES' }),
+    `无法保存 API key：${'EACCES'}`,
   ],
   [
     phrase('service:instructions.tooLong', { count: 64000 }),
@@ -146,6 +154,25 @@ const said: [ReturnType<typeof phrase>, string][] = [
     phrase('service:update.notFinished', { version: '0.3.20', reason: 'npm ERR!' }),
     `升级没有完成，仍在运行 ${'0.3.20'}：${'npm ERR!'}`,
   ],
+  [
+    phrase('service:claudeVersions.checkFailed', { reason: 'getaddrinfo ENOTFOUND' }),
+    `没能查到 Claude Code 的最新版本：getaddrinfo ENOTFOUND`,
+  ],
+  [
+    phrase('service:claudeVersions.unknownLatest', { found: 'beta' }),
+    `npm 没有给出最新版本号：beta`,
+  ],
+  [
+    phrase('service:claudeVersions.installFailed', {
+      version: '9.9.9',
+      reason: 'notarget No matching version found',
+    }),
+    `Claude Code 9.9.9 没有装上：notarget No matching version found`,
+  ],
+  [
+    phrase('service:claudeVersions.wrongVersion', { version: '2.1.401', found: '2.1.999' }),
+    `装好的程序报告版本是 2.1.999，不是 2.1.401。`,
+  ],
   // Plugins came with phrases: what they say is said here as it reads.
   [
     phrase('service:plugins.broken', { file: 'hooks/hooks.json', reason: 'Unexpected token' }),
@@ -163,6 +190,9 @@ const said: [ReturnType<typeof phrase>, string][] = [
   ],
   [phrase('service:plugins.option.min', { title: '次数', min: 0 }), '“次数”不能小于 0。'],
   [phrase('service:plugins.option.max', { title: '次数', max: 1000 }), '“次数”不能大于 1,000。'],
+  [phrase('service:bg.notFound', { name: 'dev-web' }), '没有名为“dev-web”的后台服务。'],
+  [phrase('service:bg.stillRunning', { name: 'dev-web' }), '后台服务“dev-web”仍在运行，请先停止。'],
+  [phrase('service:bg.alreadyRunning', { name: 'dev-web' }), '后台服务“dev-web”已在运行。'],
 ];
 
 test('in Chinese the service says what it said before it sent phrases', () => {

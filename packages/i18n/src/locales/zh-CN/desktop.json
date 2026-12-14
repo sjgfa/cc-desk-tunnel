@@ -87,6 +87,11 @@
     "portUsed": "服务器端口 {{port}} 已有转发。",
     "tooMany": "每个服务端最多 {{count}} 条转发。"
   },
+  "bg": {
+    "quitQuestion_other": "有 {{count}} 个后台服务在运行，退出会结束它们。",
+    "quitConfirm": "退出并结束",
+    "leaveConfirm": "结束并退出登录"
+  },
   "mcp": {
     "invalidName": "名称仅限字母、数字、_ 或 -，以字母或数字开头，不含 __，最多 {{max}} 字符。",
     "tooMany": "最多配置 {{count}} 个 MCP。",
@@ -181,8 +186,8 @@
     "blocked": "{{name}} 被 Windows 或安全软件拦截，无法启动（系统错误 {{code}}）。\n{{hint}}",
     "cannotStart": "{{name}} 无法启动（系统错误 {{code}}）。\n请重新安装本应用；仍然出现时检查安全软件的拦截记录。",
     "exitCode": "（退出代码 {{code}}）",
-    "sshdSaid": "内置的 OpenSSH 服务（sshd.exe）已退出{{code}}。\n它的输出：{{said}}",
-    "sshdExited": "内置的 OpenSSH 服务（sshd.exe）已退出{{code}}。\n请重新连接；反复出现时重新安装本应用。",
+    "sshdSaid": "内置的 OpenSSH 服务（ccdt-sshd.exe）已退出{{code}}。\n它的输出：{{said}}",
+    "sshdExited": "内置的 OpenSSH 服务（ccdt-sshd.exe）已退出{{code}}。\n请重新连接；反复出现时重新安装本应用。",
     "notStartedSaid": "本机的 SSH 服务没能启动。\n它的输出：{{said}}",
     "exitedSaid": "本机的 SSH 服务已退出。\n它的输出：{{said}}",
     "notStarted": "本机的 SSH 服务没能启动。\n常见原因是内置的 PowerShell 或 OpenSSH 被安全软件拦截。{{hint}}",

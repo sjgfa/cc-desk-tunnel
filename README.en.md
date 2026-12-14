@@ -68,7 +68,7 @@ If you have one computer and Claude Code runs well on it locally, the local vers
     <td width="50%"><img src="docs/images/preview-mobile.png" alt="Phone browser: the session list with other devices on the left, a session waiting for approval on the right"></td>
   </tr>
   <tr>
-    <td align="center"><b>📂 File panel</b><br><sub>Files of this computer, the server and every online computer: browse, preview, copy between them</sub></td>
+    <td align="center"><b>📂 File panel</b><br><sub>Files of this computer, the server and every online computer: browse, view in tabs, copy between them</sub></td>
     <td align="center"><b>📱 Browser and phone</b><br><sub>Optional: follow progress, approve, add instructions</sub></td>
   </tr>
   <tr>
@@ -85,13 +85,14 @@ If you have one computer and Claude Code runs well on it locally, the local vers
 
 | | |
 | --- | --- |
-| 🖥️ **Several computers** | Projects and sessions of every computer in one list, offline ones included; start a session on another online computer or move one there; a session reaches your other online computers by name; `ccdt online` keeps a machine without a desktop online; forward a service on a computer (such as a dev server) for Claude on the server to use |
+| 🖥️ **Several computers** | Projects and sessions of every computer in one list, offline ones included; start a session on another online computer or move one there; a session reaches your other online computers by name; `ccdt online` keeps a machine without a desktop online; forward a service on a computer (such as a dev server) for Claude on the server to use; MCP servers configured on a computer serve that computer’s sessions |
+| 🔁 **Background services** | Claude hands dev servers, watchers and other long-running processes to the client on a computer, which keeps them running across reconnects and server restarts; logs, stop and restart in the side panel |
 | 🗂️ **Projects and sessions** | Projects are registered on the server and shared by every client; rename or remove them; create, search, fork, export to Markdown; edit and resend any of your own messages |
 | 💬 **The conversation** | Streaming replies, thinking summaries, tool calls with their input and results; add messages during a run, stop at any time; plans shown as documents you can edit before they run |
 | 🎛️ **Native controls** | Model, reasoning effort, approval mode, context usage and manual compaction, common Claude Code settings; open the current session in `ccdt` with one click |
-| ⌨️ **Terminal client** | `ccdt` opens the official Claude Code in your own terminal, sharing sessions, context and usage statistics with the desktop client; it uses less of the 5-hour quota (see [Your account](docs/account.en.md)) |
+| ⌨️ **Terminal client** | `ccdt` opens the official Claude Code in your own terminal, sharing sessions, context and usage statistics with the desktop client, and a session open in a terminal can be messaged or taken over from any client; it uses less of the 5-hour quota (see [Your account](docs/account.en.md)) |
 | 🤖 **Working with other agents** | Other agents and scripts hand out and follow tasks and answer approvals through `ccdt -p`, editors connect through `ccdt acp`; Claude can also run command-line agents on your computers |
-| 📂 **File panel** | Browse the files of this computer, the server and other online computers: preview, upload and download, copy and paste between them |
+| 📂 **File panel** | Browse the files of this computer, the server and other online computers: view them in tabs (line numbers, syntax highlighting, search), upload and download, copy and paste between them; click a file path in a reply to open it here |
 | 📱 **Browser and phone** | Optional: work on sessions of online computers, start sessions in their existing projects, or start plain sessions that run on the server; install it as an app on a phone; adds no port or container |
 | 📊 **Account and usage** | Sign the server's Claude account in or out from the client; see quota, reset times and usage statistics; compact automatically before the prompt cache expires |
 | ⏰ **Scheduled tasks** | The client sends a prepared prompt to a session, or a new one, at a set time; Claude can set these up for you |
@@ -186,6 +187,7 @@ Open Settings → Account and quota in the client, sign in to your Claude accoun
 
 - **Normal sign-in**: open the official authorization page and paste back the code it gives you, the same as the official `claude auth login`.
 - **Setup token sign-in**: the service runs the official command to create one and saves it after authorization; you can also paste a token you already have. The token is stored on the service only and shared by the desktop client and `ccdt`. Account details and the full quota are usually not visible this way; see [authentication details](docs/native-runtime.md#登录方式) (in Chinese).
+- **API key**: paste an API key from the Claude Console; it is billed by usage and no plan quota applies. It is stored on the service only, can be kept beside the subscription sign-in above, and is switched to under “In use” without signing out of either; a switch applies to conversations and terminals started afterwards. `ccdt account` shows, adds, switches and removes it too.
 
 ### 4. Add more computers
 
@@ -215,7 +217,7 @@ The full threat model, existing protections and how to report a vulnerability ar
 The project runs an official Claude Code on your server: signed in through the official flow, unmodified, with no handling or rewriting of its requests to the model service and no faked region, device or client identity. That describes the structure; **it is not a guarantee about your account**:
 
 - 📍 **The server's location is where you use Claude**: every request leaves from the server. Choose a server in one of [Anthropic's supported countries and regions](https://www.anthropic.com/supported-countries) with a clean history; an unsupported region or a heavily abused IP address may trip risk controls.
-- 📜 **The terms are yours to check**: how subscription sign-in and the Agent SDK may be used is set out in Anthropic's [legal and compliance notes](https://code.claude.com/docs/en/legal-and-compliance); when unsure, use an API key.
+- 📜 **The terms are yours to check**: how subscription sign-in and the Agent SDK may be used is set out in Anthropic's [legal and compliance notes](https://code.claude.com/docs/en/legal-and-compliance); when unsure, add an API key under “Account and quota” and switch to it, billed by usage.
 - ⏱️ **The 5-hour quota**: community tests ([#136](https://github.com/sun168567/cc-desk-tunnel/issues/136)) found that work run through the Agent SDK counts about twice as much toward the 5-hour quota as in the interactive CLI; the weekly quota is not affected. When it is tight, run long tasks in `ccdt`.
 - 👤 **Single user**: one service serves one person, and an account is for that person only, not to be shared or resold.
 

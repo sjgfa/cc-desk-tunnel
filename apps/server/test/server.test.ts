@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { createServer as createHttpServer } from 'node:http';
 import { connect as connectTcp } from 'node:net';
@@ -18,6 +18,7 @@ import { createProxyServer, upgradeHeld } from '../src/server.ts';
 import { SessionStore } from '../src/store.ts';
 import { serviceVersion } from '../src/updates.ts';
 import { zhOf } from './fixtures/zh.ts';
+import { take, until } from './fixtures/wait.ts';
 
 const token = 'offline-test-' + randomUUID();
 // One computer unless a test is about several.
@@ -60,18 +61,13 @@ class Client {
     this.send({ ...command, requestId });
     return this.wait((message) => message.type === 'response' && message.requestId === requestId);
   }
-  async wait(predicate: (message: ServerMessage) => boolean): Promise<ServerMessage> {
-    const deadline = Date.now() + 3000;
-    while (Date.now() < deadline) {
-      const index = this.messages.findIndex(predicate);
-      if (index >= 0) return this.messages.splice(index, 1)[0];
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    throw new Error('Timed out waiting for server message');
+  wait(predicate: (message: ServerMessage) => boolean): Promise<ServerMessage> {
+    return take(this.messages, predicate, 'a server message');
   }
   // Forgets what it was told of the connected computers so far, for a test of what it is told next.
   forgetDevices() {
-    this.messages = this.messages.filter((message) => message.type !== 'devices');
+    const kept = this.messages.filter((message) => message.type !== 'devices');
+    this.messages.splice(0, this.messages.length, ...kept);
   }
   event(type: SessionEvent['payload']['type']) {
     return this.wait(
@@ -175,8 +171,12 @@ test('a plugin added while the service runs hears of a wait, its end and the end
     join(root, 'hooks', 'hooks.json'),
     JSON.stringify({ hooks: { ApprovalRequested: log, WaitResolved: log, RunEnded: log } }),
   );
-  // The directory is read once its changes have settled.
-  await new Promise((resolve) => setTimeout(resolve, 1000));
+  // The directory is read once its changes have settled, and every connection is told what is in it.
+  await client.wait(
+    (message) =>
+      message.type === 'plugins' &&
+      message.plugins.some((plugin) => plugin.id === 't.log' && plugin.events.length > 0),
+  );
   const heard = async (name: string) => {
     for (const deadline = Date.now() + 10_000; Date.now() < deadline;) {
       try {
@@ -233,7 +233,11 @@ test('plugins hear nothing more of a session muted during its run, nor of one sh
     join(root, 'hooks', 'hooks.json'),
     JSON.stringify({ hooks: { ApprovalRequested: log, WaitResolved: log, RunEnded: log } }),
   );
-  await new Promise((resolve) => setTimeout(resolve, 1000));
+  await client.wait(
+    (message) =>
+      message.type === 'plugins' &&
+      message.plugins.some((plugin) => plugin.id === 'heard' && plugin.events.length > 0),
+  );
   const heard = () => {
     try {
       return readFileSync(join(f.directory, 'plugin-data', 'heard', 'heard'), 'utf8')
@@ -372,20 +376,22 @@ test('handshakes the WebSocket library refuses give back their places among thos
   await f.connect();
 });
 
-test('malformed frames and invalid commands never create sessions', async (t) => {
+test('malformed frames and invalid commands never create sessions; an invalid request is answered as failed', async (t) => {
   const f = await fixture(t);
   const client = await f.connect();
-  client.send({
-    type: 'session.create',
-    requestId: randomUUID(),
-    title: '',
-    projectPath: 'D:\\测试',
-  });
+  const requestId = randomUUID();
+  client.send({ type: 'session.create', requestId, title: '', projectPath: 'D:\\测试' });
+  const refused = await client.wait(
+    (message) => message.type === 'response' && message.requestId === requestId,
+  );
+  assert.ok(refused.type === 'response' && !refused.ok && refused.code === 'invalid_command');
+  assert.equal(f.server.store.list().length, 0);
+  // Without a request ID, the connection is told.
+  client.send({ type: 'session.create', title: '', projectPath: 'D:\\测试' });
   assert.equal(
     (await client.wait((message) => message.type === 'connection.error')).type,
     'connection.error',
   );
-  assert.equal(f.server.store.list().length, 0);
   client.socket.send('not JSON');
   const error = await client.wait((message) => message.type === 'connection.error');
   assert.ok(error.type === 'connection.error' && error.code === 'invalid_json');
@@ -801,13 +807,31 @@ test('a connection that never said which computer it is can look but not work', 
   socket.send(
     JSON.stringify({ type: 'message.send', requestId, sessionId, text: '你好', scenario: 'chat' }),
   );
-  for (let attempt = 0; !messages.some((message) => message.type === 'response'); attempt++) {
-    assert.ok(attempt < 300);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
+  await until(() => messages.some((message) => message.type === 'response'), 'the response');
   assert.equal(messages[0]!.type, 'ready');
   const response = messages.find((message) => message.type === 'response');
   assert.ok(response?.type === 'response' && !response.ok && response.code === 'device_unknown');
+});
+
+test('session.mcp registers editor servers for a device session, not a server session', async (t) => {
+  const f = await fixture(t);
+  const owner = await f.connect();
+  const sessionId = await f.create(owner);
+  const registration = {
+    type: 'session.mcp',
+    sessionId,
+    registrationId: randomUUID(),
+    servers: ['editor'],
+  };
+  const current = await f.connect({ id: randomUUID(), name: 'Editor' });
+  const accepted = await current.request(registration);
+  assert.ok(accepted.type === 'response' && accepted.ok);
+  assert.equal(accepted.sessionId, sessionId);
+  const created = await current.request({ type: 'server.session.create', title: 'Server session' });
+  assert.ok(created.type === 'response' && created.ok && created.sessionId);
+  const denied = await current.request({ ...registration, sessionId: created.sessionId });
+  assert.ok(denied.type === 'response' && !denied.ok);
+  assert.equal(denied.code, 'mcp_server_session');
 });
 
 test('busy sessions, invalid history cursor and stale approval are rejected without effects', async (t) => {
@@ -1457,11 +1481,12 @@ test('the idle compaction setting is read, changed for every window and kept wit
   assert.ok(told.type === 'compaction.state');
   assert.deepEqual(told.values, { enabled: true, afterMinutes: 50, minTokens: 150_000 });
   // Past the hour the cache has lapsed: refused, and nothing changes.
-  other.send({ type: 'compaction.update', requestId: randomUUID(), values: { afterMinutes: 60 } });
-  assert.equal(
-    (await other.wait((message) => message.type === 'connection.error')).type,
-    'connection.error',
+  const refused = randomUUID();
+  other.send({ type: 'compaction.update', requestId: refused, values: { afterMinutes: 60 } });
+  const answer = await other.wait(
+    (message) => message.type === 'response' && message.requestId === refused,
   );
+  assert.ok(answer.type === 'response' && !answer.ok && answer.code === 'invalid_command');
   // Kept with the sessions, for the service as it starts again.
   assert.equal(readIdleCompaction(f.directory).minTokens, 150_000);
 });
@@ -1594,6 +1619,87 @@ test('the projects are kept by the service, told to every window, and named or r
   assert.deepEqual([back.length, back[0].root], [1, list[0].root]);
 });
 
+test('computers report their projects’ remotes; the same one shares a memory, which the user links, unlinks and picks for a session', async (t) => {
+  const f = await fixture(t);
+  const laptop = { id: randomUUID(), name: '笔记本' };
+  const desk = await f.connect();
+  const away = await f.connect(laptop);
+  const told = async (check: (list: Project[]) => boolean) => {
+    const message = await desk.wait((item) => item.type === 'projects' && check(item.projects));
+    assert.ok(message.type === 'projects');
+    return message.projects;
+  };
+  await desk.request({ type: 'project.add', path: 'D:\\项目' });
+  await away.request({ type: 'project.add', path: '/home/me/项目' });
+  await away.request({ type: 'project.add', path: '/home/me/其他' });
+  // Read again by the service: the user and password never count.
+  desk.send({
+    type: 'project.remotes',
+    remotes: [{ path: 'D:\\项目', remote: 'https://me:secret@github.com/me/app.git' }],
+  });
+  away.send({
+    type: 'project.remotes',
+    remotes: [
+      // As the clients send it: normalized on the computer.
+      { path: '/home/me/项目', remote: 'github.com/me/app' },
+      { path: '/home/me/其他', remote: null },
+      // Not a project of this computer: left alone.
+      { path: 'D:\\项目', remote: 'git@github.com:me/else' },
+    ],
+  });
+  const shared = await told(
+    (projects) => projects.filter((project) => project.memory).length === 2,
+  );
+  const [mine, theirs, other] = ['D:\\项目', '/home/me/项目', '/home/me/其他'].map((path) =>
+    shared.find((project) => project.path === path)!,
+  );
+  assert.equal(mine.remote, 'github.com/me/app');
+  assert.equal(mine.memory?.group, theirs.memory?.group);
+  assert.equal(other.memory, undefined);
+  // Unlinked from the desk, and linked again to another project of the laptop's, away or not.
+  const unlinked = await desk.request({ type: 'project.memory.unlink', path: 'D:\\项目' });
+  assert.ok(unlinked.type === 'response' && unlinked.ok);
+  await told((projects) =>
+    projects.some((project) => project.path === 'D:\\项目' && project.memory?.manual),
+  );
+  const linked = await desk.request({
+    type: 'project.memory.link',
+    path: 'D:\\项目',
+    to: { deviceId: laptop.id, path: '/home/me/其他' },
+  });
+  assert.ok(linked.type === 'response' && linked.ok);
+  const relinked = await told((projects) =>
+    projects.some((project) => project.path === '/home/me/其他' && project.memory),
+  );
+  assert.equal(
+    relinked.find((project) => project.path === 'D:\\项目')?.memory?.group,
+    relinked.find((project) => project.path === '/home/me/其他')?.memory?.group,
+  );
+  // A session picks another project's memory, and every window hears of it.
+  const made = await desk.request({
+    type: 'session.create',
+    title: '会话',
+    projectPath: 'E:\\别处',
+    plain: true,
+  });
+  assert.ok(made.type === 'response' && made.sessionId);
+  const chosen = await desk.request({
+    type: 'session.memory',
+    sessionId: made.sessionId,
+    project: { deviceId: laptop.id, path: '/home/me/项目' },
+  });
+  assert.ok(chosen.type === 'response' && chosen.ok);
+  const heard = await away.wait(
+    (item) =>
+      item.type === 'session.updated' &&
+      item.session.id === made.sessionId &&
+      !!item.session.memory,
+  );
+  assert.ok(heard.type === 'session.updated');
+  assert.deepEqual(heard.session.memory, { device: laptop.id, path: '/home/me/项目' });
+  assert.equal(f.server.store.memoryOf(heard.session)?.shared, true);
+});
+
 test('a session is started on or moved to a project of another connected computer, and nowhere else', async (t) => {
   const f = await fixture(t);
   const laptop = { id: randomUUID(), name: '笔记本' };
@@ -1722,4 +1828,174 @@ test('clients connected before the installer for clients has arrived are told of
     size: installer.length,
     sha256,
   });
+});
+
+async function queueAtQuestion(t: TestContext) {
+  const { server, connect, create } = await fixture(t);
+  const client = await connect();
+  const sessionId = await create(client);
+  const send = async (command: object) => {
+    const response = await client.request({ ...command, sessionId });
+    assert.ok(response.type === 'response' && response.ok, JSON.stringify(response));
+  };
+  await send({ type: 'message.send', text: 'first', scenario: 'question' });
+  const asked = await client.event('approval.requested');
+  assert.ok(asked.type === 'session.event' && asked.event.payload.type === 'approval.requested');
+  return {
+    client,
+    sessionId,
+    send,
+    connect,
+    store: server.store,
+    runId: asked.event.runId,
+    approvalId: asked.event.payload.approvalId,
+  };
+}
+
+function completed(client: Client, runId: string) {
+  return client.wait(
+    (message) =>
+      message.type === 'session.event' &&
+      message.event.runId === runId &&
+      message.event.payload.type === 'run.status' &&
+      message.event.payload.status === 'completed',
+  );
+}
+
+test('queued messages and compaction each start a separate turn in order', async (t) => {
+  const { client, sessionId, send, connect, store, runId, approvalId } = await queueAtQuestion(t);
+  const ids = [randomUUID(), randomUUID(), randomUUID()];
+  const entries = [{ text: 'second' }, { text: 'third' }, { compact: true }];
+  for (const [i, entry] of entries.entries())
+    await send({ type: 'queue.add', itemId: ids[i], ...entry });
+  await send({ type: 'queue.add', itemId: ids[0], ...entries[0] });
+  const observer = await connect();
+  await observer.request({ type: 'session.subscribe', sessionId });
+  const snapshot = observer.messages.findIndex((message) => message.type === 'session.snapshot');
+  const shared = observer.messages[snapshot + 1];
+  assert.ok(snapshot >= 0 && shared?.type === 'session.queue');
+  assert.deepEqual(
+    shared.queue.items.map((item) => item.id),
+    ids,
+  );
+
+  await send({ type: 'approval.reply', runId, approvalId, allowed: false });
+  const compact = await client.event('native.compact');
+  assert.ok(compact.type === 'session.event');
+  await completed(client, compact.event.runId);
+  await observer.wait((message) => message.type === 'session.queue' && !message.queue.items.length);
+  const turns = store
+    .get(sessionId)
+    .events.filter(
+      ({ payload }) =>
+        payload.type === 'message.user' ||
+        (payload.type === 'run.status' && payload.status === 'completed'),
+    );
+  assert.deepEqual(
+    turns.map(({ payload }) => (payload.type === 'message.user' ? payload.text : 'end')),
+    ['first', 'end', 'second', 'end', 'third', 'end', '/compact', 'end'],
+  );
+  assert.equal(new Set(turns.map((event) => event.runId)).size, 4);
+  assert.deepEqual(store.queue(sessionId), { paused: false, items: [] });
+});
+
+test('stopping pauses queued messages until explicitly resumed', async (t) => {
+  const { client, sessionId, send, store, runId } = await queueAtQuestion(t);
+  const itemId = randomUUID();
+  await send({ type: 'queue.add', itemId, text: 'later' });
+  const now = await client.request({ type: 'queue.send', sessionId, itemId });
+  assert.ok(now.type === 'response' && !now.ok && now.code === 'run_active');
+  assert.equal(store.queue(sessionId).paused, false);
+  await send({ type: 'run.cancel', runId });
+  await client.wait((message) => message.type === 'session.queue' && message.queue.paused);
+  await send({ type: 'run.continue' });
+  const continued = store
+    .get(sessionId)
+    .events.findLast((event) => event.payload.type === 'message.user')!;
+  await completed(client, continued.runId);
+  assert.ok(store.queue(sessionId).paused);
+  assert.equal(store.userMessage(sessionId, itemId), undefined);
+  await send({ type: 'queue.resume' });
+  const sent = store.userMessage(sessionId, itemId);
+  assert.ok(sent);
+  await completed(client, sent.runId);
+  assert.deepEqual(store.queue(sessionId), { paused: false, items: [] });
+});
+
+test('the service’s identity is kept with its data and told to every window, and can be taken away', async (t) => {
+  const f = await fixture(t);
+  const one = await f.connect();
+  const two = await f.connect();
+  const told = (client: Client, identity: unknown) =>
+    client.wait(
+      (message) =>
+        message.type === 'identity.state' &&
+        JSON.stringify(message.identity) === JSON.stringify(identity),
+    );
+  const identity = { name: 'M2-开发', color: 'green', mark: '🌿' };
+  one.send({ type: 'identity.update', requestId: randomUUID(), identity });
+  await told(two, identity);
+  assert.deepEqual(JSON.parse(readFileSync(join(f.directory, 'identity.json'), 'utf8')), identity);
+  const late = new Client(f.url);
+  f.clients.push(late);
+  const ready = await late.open();
+  assert.deepEqual(ready.type === 'ready' && ready.identity, identity);
+  // A mark of more than two letters is refused, and nothing changes.
+  const refused = await one.request({
+    type: 'identity.update',
+    identity: { ...identity, mark: 'ABC' },
+  });
+  assert.ok(refused.type === 'response' && !refused.ok);
+  one.send({ type: 'identity.update', requestId: randomUUID(), identity: null });
+  await told(late, null);
+  assert.equal(existsSync(join(f.directory, 'identity.json')), false);
+});
+
+test('every window is told how many messages wait in a session’s queue and whether it is paused', async (t) => {
+  const { sessionId, send, connect, store, runId } = await queueAtQuestion(t);
+  // A window that does not show the session: it gets the count with the session, never the messages.
+  const other = await connect();
+  const told = (queued: object | undefined) =>
+    other.wait(
+      (message) =>
+        message.type === 'session.updated' &&
+        message.session.id === sessionId &&
+        JSON.stringify(message.session.queued) === JSON.stringify(queued),
+    );
+  await send({ type: 'queue.add', itemId: randomUUID(), text: 'later' });
+  await send({ type: 'queue.add', itemId: randomUUID(), text: 'later still' });
+  await told({ count: 2, paused: false });
+  await send({ type: 'run.cancel', runId });
+  await told({ count: 2, paused: true });
+  assert.equal(
+    other.messages.some((message) => message.type === 'session.queue'),
+    false,
+  );
+  // The sessions a window is given as it connects have it too.
+  assert.deepEqual(store.list().find((session) => session.id === sessionId)?.queued, {
+    count: 2,
+    paused: true,
+  });
+  await send({ type: 'queue.resume' });
+  await told({ count: 1, paused: false });
+  await told(undefined);
+});
+
+test('withdrawing a message that already went out reports it gone', async (t) => {
+  const f = await fixture(t);
+  const client = await f.connect();
+  const sessionId = await f.create(client);
+  const itemId = randomUUID();
+  const command = { type: 'queue.add', sessionId, itemId, text: 'send once' };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await client.request(command);
+    assert.ok(response.type === 'response' && response.ok);
+  }
+  const reply = await client.request({ type: 'queue.remove', sessionId, itemId });
+  assert.ok(reply.type === 'response' && !reply.ok && reply.code === 'queue_item_gone');
+  assert.equal(
+    f.server.store.get(sessionId).events.filter((event) => event.payload.type === 'message.user')
+      .length,
+    1,
+  );
 });

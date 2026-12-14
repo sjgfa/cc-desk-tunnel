@@ -23,7 +23,7 @@ const execute = promisify(execFile);
 const vendor = resolve('apps/desktop/vendor');
 const available =
   process.platform === 'win32' &&
-  (await access(join(vendor, 'openssh/sshd.exe')).then(
+  (await access(join(vendor, 'openssh/ccdt-sshd.exe')).then(
     () => true,
     () => false,
   ));
@@ -216,7 +216,8 @@ function ssh(svc, connectionId, command, input) {
       { timeout: 60000, maxBuffer: 64 * 1024 * 1024, encoding: 'buffer', windowsHide: true },
       (error, stdout, stderr) => (error ? fail(Object.assign(error, { stderr })) : done(stdout)),
     );
-    if (input) child.stdin.end(input);
+    // ssh may be gone before it reads its input (`-O exit`, a refused connection): writing then fails with EPIPE.
+    if (input) child.stdin.on('error', () => {}).end(input);
   });
 }
 // A command that says its process ID and then waits; resolves once it has said it. Both ends are ended with
@@ -316,7 +317,8 @@ function script(svc, connectionId, host, text) {
       { timeout: 60000, encoding: 'buffer', windowsHide: true },
       (error, stdout) => done({ code: error?.code ?? 0, stdout: stdout.toString('utf8') }),
     );
-    child.stdin.end(text);
+    // ssh may be gone before it reads its input (`-O exit`, a refused connection): writing then fails with EPIPE.
+    child.stdin.on('error', () => {}).end(text);
   });
 }
 test(

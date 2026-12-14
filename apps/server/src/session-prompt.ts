@@ -1,3 +1,4 @@
+import { posix } from 'node:path';
 import { deviceTerms } from './device-terms.ts';
 import type { Execution } from './device-terms.ts';
 
@@ -6,7 +7,8 @@ import type { Execution } from './device-terms.ts';
 // CC Desk Tunnel is, where the session's project is and how to work on the user's computers. `execution` is that of
 // the session's own computer; a session the service itself owns, whose project is on this server, has none. It stays
 // as it was first given until a compaction (see `Store.promptValues`), and `Store.notice` tells Claude what changed.
-// `help` is where the help of CC Desk Tunnel is, as Markdown (scripts/help-markdown.mjs), when the build put it there.
+// `help` is where the help of CC Desk Tunnel is, as Markdown (scripts/help-markdown.mjs), when the build put it there;
+// the CLI may read it there without asking (see `withHelpRead`).
 export type SessionMcpPrompt = {
   deviceKey: string;
   deviceName?: string;
@@ -18,13 +20,16 @@ export function sessionPrompt(
   execution?: Execution,
   help?: string,
   mcp?: SessionMcpPrompt,
+  // The session's auto memory is shared with other projects: the same one in other folders or on other computers,
+  // or those the user linked (see shared-memory.ts).
+  memoryShared?: boolean,
 ) {
   const mcpComputer = mcp?.deviceName?.trim()
     ? `this computer (${mcp.deviceName.trim()})`
     : 'this computer';
   const mcpLine = mcp
-    ? `- use local MCP servers on this computer: MCP servers whose names start with \`${mcp.deviceKey}-\` come from ${mcpComputer}; you can add or manage them there with ccdt mcp (for example ccdt mcp add);`
-    : "- use local MCP servers configured on this session's computer: they are attached automatically, and you can add or manage them for the user on that computer with ccdt mcp (for example ccdt mcp add);";
+    ? `- use local MCP servers on this computer: MCP servers whose names start with \`${mcp.deviceKey}-\` come from ${mcpComputer}; you can add or manage them there with ccdt mcp (for example ccdt mcp add; entries added with ccdt mcp are for this service only, add --all-services for all of the user's services);`
+    : "- use local MCP servers configured on this session's computer: they are attached automatically, and you can add or manage them for the user on that computer with ccdt mcp (for example ccdt mcp add; entries added with ccdt mcp are for this service only, add --all-services for all of the user's services);";
   return [
     '# CC Desk Tunnel',
     "This session runs in CC Desk Tunnel, which links the user's computers and every way they reach Claude through one service on this Linux server. The service keeps the sessions, their memory and the Claude account. The user's computers connect to it, and so do the desktop client, a browser or phone, ccdt in a terminal, and other agents through ccdt. A session is the same from all of them: the user may follow and steer it from any one, not necessarily the computer you work on, and from it you can work on any of their computers that are online.",
@@ -35,12 +40,22 @@ export function sessionPrompt(
       : [
           `It is on this server, in ${JSON.stringify(projectPath)}: work on it here with your own tools. This session has no computer of its own, so device names none.`,
         ]),
+    ...(memoryShared
+      ? [
+          "Your auto memory here is shared with this project's other folders, on this or another of the user's computers, or with projects the user linked to it. Paths, installed tools and anything else it records of one computer's environment may not hold where you work now: check them there before relying on them.",
+        ]
+      : []),
     '',
     "## The user's computers",
     execution
       ? "device always means this session's own computer. Only when the user refers to another of their computers, run devices: it lists those online, each with host names used as device's are, the one ending in a shell's name taking a script in that shell. Do there only what the user asked, and confirm before changing anything."
       : "When the user refers to one of their computers, run devices: it lists those online, each with the host names that ssh, scp and sftp know it by here. Send a script on standard input, as a quoted here-document, to the host ending in the name of the shell it is written for: pwsh is PowerShell 7, and bash on Windows is Git Bash. The host without a shell's name runs a command line as it is. Do there only what the user asked, and confirm before changing anything.",
-    'Commands may run concurrently. One that blocks holds the turn until its Bash timeout: size the timeout to the work, and run anything long-lived, such as a dev server or watcher, as a background Bash task. Do not count on a process outliving the ssh command that started it, nor on ending the command to stop it: keep the command running for as long as the process is needed, and stop the process itself on that computer.',
+    // The user's client opens a path a reply names where it is (apps/desktop/src/links.ts), which the path alone
+    // tells only for the session's own computer.
+    execution
+      ? "In a reply, name a file in inline code: one on the device by its path alone, and one on another of their computers or on this server by its host and a colon before the path, as scp writes it (device-<name>:<path>, server:<path>): the user's client opens it where it is."
+      : "In a reply, name a file in inline code: one on one of their computers by its host and a colon before the path, as scp writes it (device-<name>:<path>): the user's client opens it where it is.",
+    "Commands may run concurrently. One that blocks holds the turn until its Bash timeout: size the timeout to the work, and use a background Bash task only for short background work within the turn. Do not count on a process outliving the ssh command that started it, nor on ending the ssh command to stop it. Start anything that needs to stay running on a computer—such as a dev server, a watcher, or another agent running for a long time—with the services command, run here as it is and not over ssh (services --help tells how; --on picks the computer), which that computer's client holds across ssh commands, reconnects, turns and server restarts; to be told when it finishes, run services wait <name> as a background Bash task.",
     "Security software on a computer may block a command without asking anyone. When one fails with access denied, a program it starts exits at once, or a file it just wrote is gone, with no other cause in sight, tell the user it may have been blocked and that their security software's protection history will show it. Do not try to get around a block.",
     '',
     '## Scheduled prompts',
@@ -53,7 +68,7 @@ export function sessionPrompt(
     "- reach a service of one of the user's computers or of its network, such as a dev server or a database, from this server: devices lists the forwards the user set up, each a port on this server's loopback, and forward asks the user for a new one, which they approve on that computer (forward alone tells how);",
     mcpLine,
     "- reach the user's other sessions and start new ones, through ccdt on one of their computers: ccdt -p starts a session with a task, and ccdt status, tell and wait follow a session; ccdt help agents there is a guide written for you;",
-    '- call other agents installed on a computer, such as Codex, and send scheduled prompts as above.',
+    '- run long-lived services or other agents (such as Codex) on a computer with the services command (run here, not over ssh), call one-off CLI agents there over ssh, and send scheduled prompts as above.',
     ...(help
       ? [
           `CC Desk Tunnel's help is written for you as much as for the user: ${JSON.stringify(help)} holds it as Markdown, the same in en/ and zh-CN/, each with an index.md of its articles by topic. When the user asks for something that touches their computers, sessions, clients, quota or settings, and you are not sure how it is done here, read the index and the article it names. When something the user wants seems out of reach, look there before saying so: it often is not.`,
@@ -75,4 +90,19 @@ export function deviceSection(projectPath: string, execution: Execution) {
     'If the device is unreachable, say so; never fall back to this server. After an interruption report results as unknown; do not repeat side effects on your own.',
     'To look at a picture on the device, such as a pasted screenshot or an attached image, copy that one file with scp to a temporary file on this server, open it with the Read tool, and delete the copy afterwards. That is the only use of Read on this server for a file from the device.',
   ];
+}
+
+// The help is for Claude to read, not a directory to work in: the settings every session's CLI starts with, in chat and
+// in a terminal, allow reading below it without asking, and nothing more. A working directory would also let Claude
+// change files there and load the skills and settings it holds, and a terminal's CLI asks the user each time before it
+// adds one. The rule is added to the `allow` list the settings already have; `//` starts an absolute path in it.
+export function withHelpRead<T extends Record<string, unknown>>(settings: T, help?: string): T {
+  if (!help) return settings;
+  const own =
+    settings.permissions && typeof settings.permissions === 'object'
+      ? (settings.permissions as Record<string, unknown>)
+      : {};
+  const allow = Array.isArray(own.allow) ? (own.allow as unknown[]) : [];
+  const rule = `Read(/${posix.resolve(help)}/**)`;
+  return { ...settings, permissions: { ...own, allow: [...new Set([...allow, rule])] } };
 }

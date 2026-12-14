@@ -5,12 +5,12 @@ import { once } from 'node:events';
 import http from 'node:http';
 import http2 from 'node:http2';
 import { createServer } from 'node:net';
-import { Duplex } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocket, WebSocketServer, createWebSocketStream } from 'ws';
 import { TUNNEL_CLOSE, TUNNEL_TARGETS } from '@cc-desk-tunnel/protocol';
 import { spawnSync } from 'node:child_process';
+import { bridgeStream } from '../electron/mcp-hub.mjs';
 import { openCarrier } from '../electron/tunnel-carrier.mjs';
 
 // What the device reaches: its SSH service on `port`, and nothing else.
@@ -76,7 +76,9 @@ async function fixture(t, options = {}) {
     await until(() => arrival.session, 'the carrier to be taken');
     const opened = arrival.session.request({ ':method': 'CONNECT', ':authority': authority });
     opened.on('error', () => {});
-    const [headers] = await once(opened, 'response');
+    const [headers] = await once(opened, 'response', { signal: AbortSignal.timeout(5000) }).catch(
+      (error) => assert.fail(`no answer to CONNECT ${authority}: ${error.message}`),
+    );
     return { stream: opened, status: headers[':status'] };
   }
   const read = (readable) => {
@@ -335,6 +337,7 @@ test('a program ends at once after closing its carrier', () => {
   assert.ok(Date.now() - started < 5000, `ended after ${Date.now() - started} ms`);
 });
 
+// The receiver is the MCP hub's: an HTTP server that never listens, fed each stream through `bridgeStream`.
 test('an in-process receiver serves HTTP POST, keep-alive, SSE, half-close, and reset without listening on any port', async (t) => {
   const f = await fixture(t);
   let sseClosed = 0;
@@ -373,49 +376,15 @@ test('an in-process receiver serves HTTP POST, keep-alive, SSE, half-close, and 
     res.writeHead(404);
     res.end();
   });
-  // Keep half-closed requests open so a peer that ends its side right after sending still gets its response.
-  server.httpAllowHalfOpen = true;
   t.after(() => server.close());
 
   const listenCountBefore = process
     ._getActiveHandles()
     .filter((handle) => handle?.constructor?.name === 'TCP' && handle.listening).length;
 
-  // Wrap the Http2Stream in a plain Duplex writing single Buffers to avoid Node 24's
-  // `Http2Stream._writev` mixed-encoding corruption under `http.ServerResponse` cork/uncork.
-  const wrapForHttp = (stream) => {
-    const proxy = new Duplex({
-      read() {
-        stream.resume();
-      },
-      write(chunk, encoding, callback) {
-        if (stream.destroyed || stream.closed) return callback(new Error('closed'));
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding);
-        if (buf.length === 0) return callback();
-        if (stream.write(buf)) callback();
-        else stream.once('drain', callback);
-      },
-      final(callback) {
-        if (!stream.destroyed && !stream.closed) stream.end(callback);
-        else callback();
-      },
-      destroy(error, callback) {
-        if (!stream.destroyed) stream.destroy(error ?? undefined);
-        callback(error);
-      },
-    });
-    stream.on('data', (chunk) => {
-      if (!proxy.push(chunk)) stream.pause();
-    });
-    stream.on('end', () => !proxy.destroyed && proxy.push(null));
-    stream.on('error', (error) => !proxy.destroyed && proxy.destroy(error));
-    stream.on('close', () => !proxy.destroyed && proxy.destroy());
-    return proxy;
-  };
-
   const reach = (authority) => {
     if (authority === 'inproc.invalid:1')
-      return { accept: (stream) => server.emit('connection', wrapForHttp(stream)) };
+      return { accept: (stream) => server.emit('connection', bridgeStream(stream)) };
     if (authority === 'sync-fail.invalid:1')
       return {
         accept() {
@@ -456,7 +425,7 @@ test('an in-process receiver serves HTTP POST, keep-alive, SSE, half-close, and 
   conn.stream.write(big);
   await f.until(() => readHttp().includes(`{"size":${big.length}}`), 'second keep-alive POST');
   conn.stream.end();
-  await closed(conn.stream);
+  await f.until(() => conn.stream.closed, 'the POST stream to close');
   await f.until(() => carrier.size === 0, 'POST stream cleaned up');
 
   // 2) Client half-close right after sending request still receives full response and closes cleanly.
@@ -466,7 +435,7 @@ test('an in-process receiver serves HTTP POST, keep-alive, SSE, half-close, and 
   half.stream.end(
     'POST /echo HTTP/1.1\r\nHost: mcp.local\r\nContent-Length: 4\r\nConnection: close\r\n\r\nhalf',
   );
-  await closed(half.stream);
+  await f.until(() => half.stream.closed, 'the half-closed stream to close');
   assert.match(readHalf(), /\{"size":4\}/);
   assert.equal(half.stream.rstCode, http2.constants.NGHTTP2_NO_ERROR);
 
@@ -484,7 +453,7 @@ test('an in-process receiver serves HTTP POST, keep-alive, SSE, half-close, and 
   for (const bad of ['sync-fail.invalid:1', 'async-fail.invalid:1']) {
     const failed = await f.stream(f.arrivals[0], bad);
     assert.equal(failed.status, 200);
-    await closed(failed.stream);
+    await f.until(() => failed.stream.closed, `the stream ${bad} refused to close`);
     assert.notEqual(failed.stream.rstCode, http2.constants.NGHTTP2_NO_ERROR);
   }
   await f.until(() => carrier.size === 0, 'failed streams cleaned up');
