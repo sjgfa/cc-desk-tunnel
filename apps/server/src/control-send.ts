@@ -7,7 +7,10 @@ export function sendControl(socket: WebSocket, message: ServerMessage) {
   if (socket.readyState !== WebSocket.OPEN) return;
 
   const text = JSON.stringify(message);
-  const compress = message.type === 'session.snapshot' || message.type === 'session.history.part';
+  const compress =
+    message.type === 'session.snapshot' ||
+    message.type === 'session.history.part' ||
+    message.type === 'subagent.page';
   if (!compress && Buffer.byteLength(text) > FRAGMENT_BYTES) {
     const bytes = Buffer.from(text);
     // A receiver sees a data message only after its final frame. Put pings on the wire

@@ -25,10 +25,13 @@ import NoticeBell from './NoticeBell.tsx';
 import type { Notifications } from './notifications.ts';
 import { ago, pathKey, projectName } from './paths.ts';
 import { setPrefs, setQuietDevice, toggled, usePrefs } from './prefs.ts';
+import { setLayout, useLayout } from './layout.ts';
 import { IconButton } from './ui.tsx';
 import { terminalState } from './RunStatus.tsx';
 import type { MenuPosition } from './ui.tsx';
+import { AgentToggle, AgentRows, type Agents } from './Agents.tsx';
 import HelpLink from './HelpLink.tsx';
+import { useDragScroll } from './useDragScroll.ts';
 
 function activity(t: T, session: Session) {
   if (!session.activeRun)
@@ -52,6 +55,8 @@ const PAGE = 5;
 // Another computer's projects with their sessions, and its plain sessions.
 type Elsewhere = {
   name: string;
+  // The name it gives itself, where the user named it otherwise.
+  hostname?: string;
   // Connected, and its commands reach it: its sessions can be worked on from here.
   online: boolean;
   projects: Map<string, { project: Project; sessions: Session[] }>;
@@ -65,6 +70,7 @@ export default function Sidebar({
   devices,
   serverDeviceId,
   selectedId,
+  agents,
   projects,
   connected,
   busy,
@@ -77,6 +83,7 @@ export default function Sidebar({
   newSession,
   addProject,
   createInProject,
+  orderProjects,
   hereId,
   createElsewhere,
   sessionMenu,
@@ -92,6 +99,7 @@ export default function Sidebar({
   devices: ConnectedDevice[];
   serverDeviceId: string | null;
   selectedId: string | undefined;
+  agents: Agents;
   // The projects of all the user's computers, as the service keeps them. A session in none is a plain one.
   projects: Project[];
   // This computer, which the other computers listed are not.
@@ -110,15 +118,21 @@ export default function Sidebar({
   newSession: () => void;
   addProject: () => void;
   createInProject: (path: string) => void;
+  // Puts this computer's projects in this order; absent where projects are not managed.
+  orderProjects?: (paths: string[]) => void;
   sessionMenu: (session: Session, position: MenuPosition) => void;
   // Absent where projects are not managed.
   projectMenu?: (project: Project, position: MenuPosition) => void;
   // Opens actions for another computer listed in the sidebar.
-  deviceMenu?: (device: { id: string; name: string }, position: MenuPosition) => void;
+  deviceMenu?: (
+    device: { id: string; name: string; hostname?: string },
+    position: MenuPosition,
+  ) => void;
   footer?: ReactNode;
 }) {
   const t = useT();
   const prefs = usePrefs();
+  const layout = useLayout();
   const [search, setSearch] = useState('');
   const [searching, setSearching] = useState(false);
   // The lists listed in full rather than their latest few, for this window only.
@@ -166,9 +180,10 @@ export default function Sidebar({
   const others = useMemo(() => {
     const term = search.trim().toLowerCase();
     const groups = new Map<string, Elsewhere>();
-    const entryOf = (device: { id: string; name: string }) => {
+    const entryOf = (device: { id: string; name: string; hostname?: string }) => {
       const entry: Elsewhere = groups.get(device.id) ?? {
         name: deviceName(t, device, serverDeviceId),
+        ...(device.hostname ? { hostname: device.hostname } : {}),
         online: devices.some((item) => item.id === device.id && item.ready),
         projects: new Map(),
         plain: [],
@@ -207,7 +222,42 @@ export default function Sidebar({
     0,
   );
   // A search shows what it found, folded or not.
-  const othersOpen = prefs.elsewhereOpen || !!search.trim();
+  const othersOpen = layout.elsewhereOpen || !!search.trim();
+
+  // A project is dragged by its row to another place among this computer's projects, pinned or not as it is; a
+  // search lists only part of them, so it cannot be.
+  const [dragged, setDragged] = useState<string>();
+  const [dropAt, setDropAt] = useState<{ key: string; after: boolean }>();
+  const list = useRef<HTMLElement>(null);
+  const pinnedProject = (key: string) => prefs.pinnedProjects.includes(key);
+  const from = dragged ? groups.findIndex((group) => group.key === dragged) : -1;
+  // A scroll can move a different project under a stationary pointer. Use the
+  // same hit test for the line and for the drop, never the previous dragover.
+  function projectAt(x: number, y: number) {
+    if (!dragged || from < 0 || !orderProjects || search.trim()) return;
+    const row = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-project-index]');
+    if (!row || !list.current?.contains(row)) return;
+    const to = Number(row.dataset.projectIndex);
+    const key = groups[to]?.key;
+    if (!key || pinnedProject(dragged) !== pinnedProject(key)) return;
+    const box = row.getBoundingClientRect();
+    const after = y > box.top + box.height / 2;
+    // Account for removing the source before inserting it at the new position.
+    const index = to + Number(after) - Number(to > from);
+    if (to !== from && index !== from) return { key, after, index };
+  }
+  function preview(x: number, y: number) {
+    const next = projectAt(x, y);
+    if (next?.key !== dropAt?.key || next?.after !== dropAt?.after) setDropAt(next);
+    return next;
+  }
+  useDragScroll(list, !!dragged, preview);
+  function dropProject(index: number) {
+    const order = groups.map((group) => group.project.path);
+    const [path] = order.splice(from, 1);
+    order.splice(index, 0, path);
+    orderProjects?.(order);
+  }
 
   // A card beside the row tells what the short line cannot: the whole title, the project and the time.
   const [card, setCard] = useState<{ session: Session; top: number; left: number } | null>(null);
@@ -278,85 +328,88 @@ export default function Sidebar({
   function renderSession(session: Session) {
     const isPinned = prefs.pinnedSessions.includes(session.id);
     return (
-      <div
-        className={`session-row ${selectedId === session.id ? 'selected' : ''}`}
-        key={session.id}
-        onContextMenu={(event) => {
-          event.preventDefault();
-          leave();
-          sessionMenu(session, { x: event.clientX, y: event.clientY });
-        }}
-        onMouseEnter={(event) => {
-          const row = event.currentTarget.getBoundingClientRect();
-          clearTimeout(hover.current);
-          hover.current = setTimeout(
-            () =>
-              setCard({
-                session,
-                top: row.top,
-                left: aside.current!.getBoundingClientRect().right + 8,
-              }),
-            600,
-          );
-        }}
-        onMouseLeave={leave}
-      >
-        <button type="button" className="session-select" onClick={() => select(session.id)}>
-          <strong>{session.title}</strong>
-          {session.muted && (
-            <span
-              className="session-muted"
-              role="img"
-              aria-label={t('nav:muted')}
-              title={t('nav:muted')}
-            >
-              <BellOff />
-            </span>
-          )}
-          {session.queued && (
-            <span
-              className={`session-queued${session.queued.paused ? ' paused' : ''}`}
-              role="img"
-              aria-label={t(session.queued.paused ? 'nav:queuedPaused' : 'nav:queued', {
-                count: session.queued.count,
-              })}
-              title={t(session.queued.paused ? 'nav:queuedPaused' : 'nav:queued', {
-                count: session.queued.count,
-              })}
-            >
-              <ListOrdered />
-              {session.queued.count}
-            </span>
-          )}
-          {session.activeRun && (
-            <span className={`running-dot${breathing(session.activeRun) ? ' breathing' : ''}`} />
-          )}
-          <small>{activity(t, session)}</small>
-        </button>
-        <IconButton
-          title={isPinned ? t('nav:unpin') : t('nav:pin')}
-          className="row-action"
-          onClick={() =>
-            setPrefs((value) => ({
-              ...value,
-              pinnedSessions: toggled(value.pinnedSessions, session.id),
-            }))
-          }
-        >
-          <Pin />
-        </IconButton>
-        <IconButton
-          title={t('nav:sessionActions')}
-          className="row-action session-more"
-          onClick={(event) => {
-            const box = event.currentTarget.getBoundingClientRect();
+      <Fragment key={session.id}>
+        <div
+          className={`session-row ${selectedId === session.id && !agents.active ? 'selected' : ''}`}
+          onContextMenu={(event) => {
+            event.preventDefault();
             leave();
-            sessionMenu(session, { x: box.left, y: box.bottom + 4 });
+            sessionMenu(session, { x: event.clientX, y: event.clientY });
           }}
+          onMouseEnter={(event) => {
+            const row = event.currentTarget.getBoundingClientRect();
+            clearTimeout(hover.current);
+            hover.current = setTimeout(
+              () =>
+                setCard({
+                  session,
+                  top: row.top,
+                  left: aside.current!.getBoundingClientRect().right + 8,
+                }),
+              600,
+            );
+          }}
+          onMouseLeave={leave}
         >
-          <Ellipsis />
-        </IconButton>
-      </div>
+          <AgentToggle session={session} agents={agents} />
+          <button type="button" className="session-select" onClick={() => select(session.id)}>
+            <strong>{session.title}</strong>
+            {session.muted && (
+              <span
+                className="session-muted"
+                role="img"
+                aria-label={t('nav:muted')}
+                title={t('nav:muted')}
+              >
+                <BellOff />
+              </span>
+            )}
+            {session.queued && (
+              <span
+                className={`session-queued${session.queued.paused ? ' paused' : ''}`}
+                role="img"
+                aria-label={t(session.queued.paused ? 'nav:queuedPaused' : 'nav:queued', {
+                  count: session.queued.count,
+                })}
+                title={t(session.queued.paused ? 'nav:queuedPaused' : 'nav:queued', {
+                  count: session.queued.count,
+                })}
+              >
+                <ListOrdered />
+                {session.queued.count}
+              </span>
+            )}
+            {session.activeRun && (
+              <span className={`running-dot${breathing(session.activeRun) ? ' breathing' : ''}`} />
+            )}
+            <small>{activity(t, session)}</small>
+          </button>
+          <IconButton
+            title={isPinned ? t('nav:unpin') : t('nav:pin')}
+            className="row-action"
+            onClick={() =>
+              setPrefs((value) => ({
+                ...value,
+                pinnedSessions: toggled(value.pinnedSessions, session.id),
+              }))
+            }
+          >
+            <Pin />
+          </IconButton>
+          <IconButton
+            title={t('nav:sessionActions')}
+            className="row-action session-more"
+            onClick={(event) => {
+              const box = event.currentTarget.getBoundingClientRect();
+              leave();
+              sessionMenu(session, { x: box.left, y: box.bottom + 4 });
+            }}
+          >
+            <Ellipsis />
+          </IconButton>
+        </div>
+        <AgentRows agents={agents} session={session} selected={selectedId === session.id} />
+      </Fragment>
     );
   }
   return (
@@ -407,7 +460,31 @@ export default function Sidebar({
         <SquarePen />
         {t('nav:newSession')}
       </button>
-      <nav className="session-list" aria-label={t('nav:sessionList')}>
+      <nav
+        ref={list}
+        className="session-list"
+        aria-label={t('nav:sessionList')}
+        // Scrolling can change the element under the pointer just before release.
+        // Accept the drag on entry too, even if no further dragover arrives.
+        onDragEnter={(event) => {
+          if (!dragged) return;
+          event.preventDefault();
+          preview(event.clientX, event.clientY);
+        }}
+        onDragOver={(event) => {
+          if (dragged && preview(event.clientX, event.clientY)) event.preventDefault();
+        }}
+        onDrop={(event) => {
+          if (!dragged) return;
+          event.preventDefault();
+          const target = projectAt(event.clientX, event.clientY);
+          if (target) dropProject(target.index);
+        }}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null))
+            setDropAt(undefined);
+        }}
+      >
         {pinned.length > 0 && <div className="list-heading">{t('nav:pinned')}</div>}
         {pinned.map(renderSession)}
         {localProjects && (
@@ -425,15 +502,42 @@ export default function Sidebar({
             </IconButton>
           </div>
         )}
-        {groups.map(({ key, project, sessions: members }) => {
+        {groups.map(({ key, project, sessions: members }, index) => {
           const { path } = project;
           // A search shows what it found, folded or not.
           const collapsed = !search.trim() && prefs.collapsedProjects.includes(key);
           const name = projectName(project);
           return (
-            <section className="project-group" key={key}>
+            <section
+              className={[
+                'project-group',
+                dragged === key && 'dragging',
+                dropAt?.key === key && (dropAt.after ? 'drop-after' : 'drop-before'),
+              ]
+                .filter(Boolean)
+                .join(' ')}
+              key={key}
+              data-project-index={index}
+            >
               <h2
                 title={path}
+                draggable={!!orderProjects && !search.trim()}
+                onDragStart={(event) => {
+                  event.dataTransfer.effectAllowed = 'move';
+                  event.dataTransfer.setData('application/x-cc-desk-project', key);
+                  // What follows the pointer is the folder and the name, on a chip of their own.
+                  const toggle = event.currentTarget.querySelector<HTMLElement>('.project-toggle');
+                  if (toggle) {
+                    toggle.classList.add('drag-image');
+                    event.dataTransfer.setDragImage(toggle, 16, 14);
+                    requestAnimationFrame(() => toggle.classList.remove('drag-image'));
+                  }
+                  setDragged(key);
+                }}
+                onDragEnd={() => {
+                  setDragged(undefined);
+                  setDropAt(undefined);
+                }}
                 onContextMenu={(event) => {
                   event.preventDefault();
                   projectMenu?.(project, { x: event.clientX, y: event.clientY });
@@ -497,7 +601,7 @@ export default function Sidebar({
                 name: t('nav:elsewhere'),
                 members: elsewhere,
                 toggle: () =>
-                  setPrefs((value) => ({ ...value, elsewhereOpen: !value.elsewhereOpen })),
+                  setLayout((value) => ({ ...value, elsewhereOpen: !value.elsewhereOpen })),
               })}
               <HelpLink article="devices" title={t('nav:elsewhereHelp')} className="row-help" />
             </h2>
@@ -513,11 +617,16 @@ export default function Sidebar({
                   <Fragment key={id}>
                     <div
                       className="list-heading elsewhere-device"
+                      title={
+                        device.hostname
+                          ? t('settings:devices.hostname', { name: device.hostname })
+                          : undefined
+                      }
                       onContextMenu={(event) => {
                         if (!id || !deviceMenu) return;
                         event.preventDefault();
                         deviceMenu(
-                          { id, name: device.name },
+                          { id, name: device.name, hostname: device.hostname },
                           { x: event.clientX, y: event.clientY },
                         );
                       }}
@@ -554,7 +663,7 @@ export default function Sidebar({
                           onClick={(event) => {
                             const box = event.currentTarget.getBoundingClientRect();
                             deviceMenu(
-                              { id, name: device.name },
+                              { id, name: device.name, hostname: device.hostname },
                               { x: box.left, y: box.bottom + 4 },
                             );
                           }}

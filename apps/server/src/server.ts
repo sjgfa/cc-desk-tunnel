@@ -19,6 +19,7 @@ import {
   commandSchema,
   requestIdOf,
   continues,
+  deviceHost,
   deviceIdentitySchema,
   isFragment,
   historyControlSchema,
@@ -117,9 +118,11 @@ import {
   writeTerminalMcpConfig,
 } from './mcp.ts';
 import type { SessionMcpRegistration } from './mcp.ts';
+import { Subagents, terminalAgent } from './subagents.ts';
 import type { NativeTerminal } from './native-terminal.ts';
 import {
   activitySteps,
+  childActivity,
   focusIn,
   statusLineContext,
   terminalActivity,
@@ -142,8 +145,8 @@ import {
   sessionSsh,
   sessionSshPath,
   writeDevices,
-  deviceHosts,
 } from './tunnel.ts';
+import { devicesNamed, named, namedMessage } from './device-names.ts';
 import { ANSWER_MS, forwardSocket, listenForwardRequests, portFree } from './forward-command.ts';
 import type { ForwardOutcome } from './forward-command.ts';
 import { bgSocket, listenBgRequests, quoteShellCommand } from './bg-command.ts';
@@ -282,6 +285,7 @@ type Terminal = {
     offset: number;
     heard: Promise<void>;
     activity?: TerminalActivity;
+    childWaits: Set<string>;
     at: string;
     // The connection showing it and the name of its computer, as the session tells them.
     connectionId: string;
@@ -360,6 +364,10 @@ export function createProxyServer(options: ServerOptions) {
   const queues = new MessageQueues(store, (sessionId, queue) => {
     broadcast({ type: 'session.queue', sessionId, queue }, sessionId);
     broadcast({ type: 'session.updated', session: store.get(sessionId).session });
+  });
+  const subagents = new Subagents(store, (sessionId, agent) => {
+    if (agent) broadcast({ type: 'subagent.updated', sessionId, agent }, sessionId);
+    updated(sessionId);
   });
   const usage = new UsageLog(store.database);
   usage.attribute((sessionId) => {
@@ -630,7 +638,7 @@ export function createProxyServer(options: ServerOptions) {
   });
 
   function send(peer: Peer, message: ServerMessage) {
-    sendControl(peer.socket, message);
+    sendControl(peer.socket, nameOut(message));
   }
   function broadcast(message: ServerMessage, sessionId?: string) {
     for (const peer of peers) {
@@ -653,7 +661,9 @@ export function createProxyServer(options: ServerOptions) {
   let projectList = JSON.stringify(store.projects());
   function announceProjects() {
     const projects = store.projects();
-    const text = JSON.stringify(projects);
+    const text = JSON.stringify(
+      namedMessage({ type: 'projects', projects }, (id) => store.deviceNames().get(id)),
+    );
     if (text === projectList) return;
     projectList = text;
     broadcast({ type: 'projects', projects });
@@ -675,6 +685,42 @@ export function createProxyServer(options: ServerOptions) {
   function deviceOf(peer: Peer) {
     if (!peer.device) throw new DomainError('device_unknown', phrase('service:device.unknown'));
     return peer.device;
+  }
+  // What goes to a window or ccdt names computers as the service calls them (see device-names.ts).
+  const nameOut = (message: ServerMessage) =>
+    namedMessage(message, (id) => store.deviceNames().get(id));
+  // A connection by the computer it is from, as the service calls it; a browser's by what it said.
+  const peerName = (peer: Peer) => (peer.device ? nameOf(peer.device) : peer.name);
+  // A computer as the service calls it (see device-names.ts), and as Claude is told of it: with the name it gives
+  // itself beside one the user gave it.
+  const nameOf = (device: Pick<Device, 'id' | 'name'>) =>
+    named(device as Device, store.deviceNames().get(device.id)).name;
+  function spokenOf(device: Pick<Device, 'id' | 'name'> | undefined) {
+    if (!device) return undefined;
+    const { name, hostname } = named(device as Device, store.deviceNames().get(device.id));
+    return hostname ? `${name}, host name ${hostname}` : name;
+  }
+  // The computer online that a word names: its host name, the name the user gave it or its own (see `devicesNamed`).
+  function seatNamed(word: string) {
+    const ids = devicesNamed(store.deviceNames(), word).filter((id) => seats.has(id));
+    return ids.length === 1 ? ids[0] : undefined;
+  }
+  // The computers the service knows of: those connected, and those of the sessions and projects it keeps.
+  function knownDevices() {
+    const known = new Map<string, Device>();
+    for (const seat of seats.values()) known.set(seat.device, seat.place);
+    for (const { device } of [...store.list(), ...store.projects()])
+      if (device && device.id !== serverDevice.id && !known.has(device.id))
+        known.set(device.id, device);
+    return [...known.values()];
+  }
+  // What the service calls a computer changed: every window is told again of what names it, and sessions of the
+  // computers online.
+  function renamedDevice(deviceId: string) {
+    projectList = '';
+    announceProjects();
+    for (const session of store.list()) if (session.device?.id === deviceId) updated(session.id);
+    announce();
   }
   // A session's commands run on the computer its project directory is on, whichever of the user's computers
   // asks; that computer has to be connected and its execution channel ready. One from before computers were
@@ -698,12 +744,12 @@ export function createProxyServer(options: ServerOptions) {
     } else if (!seat?.peers.size)
       throw new DomainError(
         'device_offline',
-        phrase('service:device.otherOffline', { name: place.name }),
+        phrase('service:device.otherOffline', { name: nameOf(place) }),
       );
     else if (options.claude && !seat.door?.ready)
       throw new DomainError(
         'execution_offline',
-        phrase('service:device.otherNotReady', { name: place.name }),
+        phrase('service:device.otherNotReady', { name: nameOf(place) }),
       );
     return place.id;
   }
@@ -732,9 +778,11 @@ export function createProxyServer(options: ServerOptions) {
                 ccName: ccMcpServerName(deviceKey, entry.name),
               }))
             : [];
+          const entry = store.deviceNames().get(device.id);
           return [
             {
-              ...device,
+              ...named(device, entry),
+              ...(entry?.host ? { host: entry.host } : {}),
               ready: !options.tunnel || !!seat.door?.ready,
               shells,
               ...(shell ? { shell } : {}),
@@ -752,11 +800,15 @@ export function createProxyServer(options: ServerOptions) {
       store.directory,
       [...seats.values()].flatMap((seat) => {
         const device = [...seat.peers].findLast((peer) => peer.device)?.device;
-        return device && seat.door
+        const entry = device && store.deviceNames().get(device.id);
+        const called = device && named(device, entry);
+        return device && called && seat.door
           ? [
               {
                 id: device.id,
-                name: device.name,
+                name: called.name,
+                ...(called.hostname ? { hostname: called.hostname } : {}),
+                host: entry?.host ?? deviceHost(device),
                 platform: platformOf(device),
                 ready: seat.door.ready,
                 door: seat.door,
@@ -788,7 +840,7 @@ export function createProxyServer(options: ServerOptions) {
   }
   // A connection as the one showing a terminal it took or ended is told of it.
   const actor = (peer: Peer): TerminalActor => ({
-    name: peer.name,
+    name: peerName(peer),
     ...(peer.browser ? { browser: true } : {}),
   });
   function track(task: Promise<unknown>, group = tasks) {
@@ -826,21 +878,23 @@ export function createProxyServer(options: ServerOptions) {
   // Each session's last turn sets when it is compacted while idle, as after the service starts or the setting changes.
   function armCompactions() {
     if (!compactions.settings.enabled) return;
-    for (const session of store.list()) if (!session.activeRun) armCompaction(session.id);
+    for (const session of store.list())
+      if (!session.activeRun || terminals.has(session.id)) armCompaction(session.id);
   }
   function armCompaction(sessionId: string) {
     const turn = store.lastCachedTurn(sessionId);
-    if (turn) compactions.arm(sessionId, turn.endedAt, turn.metrics);
+    if (turn)
+      compactions.arm(sessionId, turn.endedAt, turn.metrics, Date.now(), terminals.has(sessionId));
   }
   // Compacts an idle session before its prompt cache lapses, as the compact button does; see idle-compaction.ts. It
   // runs here whether or not a window or the session's computer is there. A session that runs is left alone; one a
   // terminal holds is compacted there (`compactTerminal`), and when the terminal ends first, its last turn is looked
   // at again. An account known to be out of quota would only refuse it, leaving the session a /compact and an error:
   // it is not sent, and the cache lapses as it would have.
-  function compactIdle(sessionId: string) {
+  function compactIdle(sessionId: string, stillDue: () => boolean) {
     if (closing || !options.claude || quotas.exhausted()) return;
     const terminal = terminals.get(sessionId);
-    if (terminal) return compactTerminal(terminal);
+    if (terminal) return compactTerminal(terminal, stillDue);
     try {
       const { session } = store.get(sessionId);
       if (session.activeRun || !session.device) return;
@@ -866,14 +920,22 @@ export function createProxyServer(options: ServerOptions) {
   // as /compact, as the user would. Not yet (false) while the CLI works, waits, or its prompt is not free (see
   // `atPrompt`). A session compacted since its last turn, smaller than the setting by what the CLI shows now, or one
   // the CLI left for another native session, is not.
-  async function compactTerminal(terminal: Terminal) {
+  async function compactTerminal(terminal: Terminal, stillDue: () => boolean) {
     const { continued } = terminal;
     const turn = store.lastCachedTurn(terminal.sessionId);
-    if (!terminal.process || continued.elsewhere || !turn) return;
+    if (continued.elsewhere || !turn) return;
+    if (!terminal.process) return false;
     const tokens = terminalContext(terminal)?.usedTokens;
     if (tokens !== undefined && tokens < compactions.settings.minTokens) return;
     if (continued.activity !== 'idle' || !(await terminal.process.atPrompt())) return false;
-    if (closing || terminals.get(terminal.sessionId) !== terminal) return;
+    if (
+      !stillDue() ||
+      closing ||
+      terminals.get(terminal.sessionId) !== terminal ||
+      continued.elsewhere
+    )
+      return;
+    if (continued.activity !== 'idle') return false;
     record(
       terminal.sessionId,
       terminal.id,
@@ -978,6 +1040,7 @@ export function createProxyServer(options: ServerOptions) {
         exitCode: null,
       });
     }
+    subagents.finish(run.sessionId, status === 'cancelled' ? 'stopped' : 'unknown');
     emit(run, { type: 'run.status', status, reason, connectionId: run.connectionId });
     runs.delete(run.sessionId);
     run.controller.abort();
@@ -996,6 +1059,32 @@ export function createProxyServer(options: ServerOptions) {
       return;
     }
     run.cancelReason = reason;
+    end(run);
+  }
+  // The user's stop, as the CLI's Esc: the turn under way stops, and what was sent meanwhile goes on (see
+  // `controls.interrupt`). A run that only waits on its background tasks has no turn to stop, and ends with them;
+  // so does one whose CLI does not take the request.
+  function stopTurn(run: Run, reason: Words) {
+    // Pending input may continue in the CLI and finish successfully. The ordinary queue
+    // must still wait for an explicit resume, just as when stopping without pending input.
+    queues.pause(run.sessionId);
+    const interrupt = run.controls.interrupt;
+    if (
+      !options.claude ||
+      !interrupt ||
+      store.get(run.sessionId).session.activeRun?.waiting === 'background'
+    ) {
+      cancel(run, reason);
+      return;
+    }
+    run.cancelReason = reason;
+    for (const decide of run.approvals.values()) decide(false);
+    run.approvals.clear();
+    void interrupt().catch(() => {
+      if (runs.get(run.sessionId) === run) end(run);
+    });
+  }
+  function end(run: Run) {
     run.input?.close();
     run.controller.abort();
     for (const decide of run.approvals.values()) decide(false);
@@ -1051,6 +1140,7 @@ export function createProxyServer(options: ServerOptions) {
       const said = store.promptValues(run.sessionId);
       const memory = store.memoryOf(session);
       const status = await runClaude(chatClaude(), {
+        agent: (change) => subagents.change(run.sessionId, change),
         sessionId: run.sessionId,
         nativeRoot: session.nativeRoot ?? session.id,
         projectPath: said.projectPath,
@@ -1064,7 +1154,7 @@ export function createProxyServer(options: ServerOptions) {
                 ? {
                     mcpPrompt: {
                       deviceKey: mcp.deviceKey,
-                      deviceName: seats.get(run.device)?.place.name ?? session.device?.name,
+                      deviceName: spokenOf(seats.get(run.device)?.place ?? session.device),
                     },
                   }
                 : {}),
@@ -1141,7 +1231,8 @@ export function createProxyServer(options: ServerOptions) {
           });
         },
       });
-      finish(run, status, run.cancelReason);
+      // A stop the run went on after, with what the user sent meanwhile, is no reason for how it ended.
+      finish(run, status, status === 'cancelled' ? run.cancelReason : undefined);
     } catch {
       emit(run, {
         type: 'run.error',
@@ -1363,8 +1454,6 @@ export function createProxyServer(options: ServerOptions) {
     if (command.terminalId && running?.id !== command.terminalId)
       throw new DomainError('terminal_inactive', phrase('service:terminal.ended'));
     if (running?.process) return attachTerminal(peer, running, command);
-    // The terminal's own CLI takes care of the session while it is held.
-    compactions.cancel(command.sessionId);
     if (terminals.has(command.sessionId) || runs.has(command.sessionId) || mutations.size)
       throw new DomainError('native_busy', phrase('service:terminal.busy'));
     const device = target(peer, session);
@@ -1396,13 +1485,17 @@ export function createProxyServer(options: ServerOptions) {
         offset: 0,
         heard: Promise.resolve(),
         activity: 'idle',
+        childWaits: new Set(),
         at: new Date().toISOString(),
         connectionId: peer.id,
-        holder: peer.name,
+        holder: peerName(peer),
       },
     };
+    // Opening a terminal need not produce a new turn. Keep the previous cache deadline, allowing
+    // the CLI its own chance first. A rejected open must not cancel the window's timer.
     terminals.set(current.sessionId, current);
     try {
+      if (compactions.settings.enabled) armCompaction(current.sessionId);
       const { NativeTerminal, terminalArguments, terminalEnvironment } =
         await import('./native-terminal.ts');
       const cwd = prepareNativeDirectory(options.claude, store.directory, nativeRoot(session.id));
@@ -1457,7 +1550,7 @@ export function createProxyServer(options: ServerOptions) {
                 mcpPrompt: mcp?.deviceKey
                   ? {
                       deviceKey: mcp.deviceKey,
-                      deviceName: seats.get(device)?.place.name ?? session.device?.name,
+                      deviceName: spokenOf(seats.get(device)?.place ?? session.device),
                     }
                   : undefined,
               }
@@ -1534,6 +1627,7 @@ export function createProxyServer(options: ServerOptions) {
                 ? { by: actor(current.closedBy) }
                 : {}),
             });
+          subagents.finish(current.sessionId, 'stopped');
           terminals.delete(current.sessionId);
           // What the terminal's CLI did not compact before it ended is the service's again.
           if (compactions.settings.enabled) armCompaction(current.sessionId);
@@ -1551,7 +1645,7 @@ export function createProxyServer(options: ServerOptions) {
           surface: 'terminal',
           activity: current.continued.activity,
           connectionId: peer.id,
-          holder: peer.name,
+          holder: peerName(peer),
         },
         { quiet: true },
       );
@@ -1571,6 +1665,7 @@ export function createProxyServer(options: ServerOptions) {
       }
       if (terminals.get(current.sessionId) === current) {
         terminals.delete(current.sessionId);
+        if (compactions.settings.enabled) armCompaction(current.sessionId);
         advanceQueue(current.sessionId);
       }
       throw new DomainError('terminal_failed', phrase('service:terminal.startFailed'));
@@ -1596,7 +1691,7 @@ export function createProxyServer(options: ServerOptions) {
     clearTimeout(terminal.idle);
     if (continued.connectionId !== peer.id) {
       continued.connectionId = peer.id;
-      continued.holder = peer.name;
+      continued.holder = peerName(peer);
       record(
         sessionId,
         terminalId,
@@ -1606,7 +1701,7 @@ export function createProxyServer(options: ServerOptions) {
           surface: 'terminal',
           activity: continued.activity,
           connectionId: peer.id,
-          holder: peer.name,
+          holder: peerName(peer),
         },
         { quiet: true },
       );
@@ -1640,7 +1735,26 @@ export function createProxyServer(options: ServerOptions) {
         const { hooks, offset } = terminalHooks(continued.hooksPath, continued.offset);
         continued.offset = offset;
         const said: TerminalActivity[] = [];
+        let parentHooks = false;
         for (const hook of hooks) {
+          if (!continued.elsewhere && hook.session_id === terminal.sessionId) {
+            const agent = terminalAgent(hook);
+            if (agent) subagents.change(terminal.sessionId, agent);
+          }
+          // Child hooks never supply the parent's transcript path or suppress its PTY status.
+          if (
+            hook.agent_id ||
+            hook.hook_event_name === 'SubagentStart' ||
+            hook.hook_event_name === 'SubagentStop'
+          ) {
+            const activity = childActivity(hook, continued.childWaits);
+            if (activity) {
+              parentHooks = true;
+              said.push(activity);
+            }
+            continue;
+          }
+          parentHooks = true;
           if (typeof hook.session_id === 'string' && hook.session_id !== terminal.sessionId)
             continued.elsewhere = true;
           else if (!continued.follow.reader && typeof hook.transcript_path === 'string' && !ended)
@@ -1650,9 +1764,10 @@ export function createProxyServer(options: ServerOptions) {
           const activity = terminalActivity(hook);
           if (activity) said.push(activity);
         }
-        if (told && !hooks.length) said.push(told);
-        const stopped = told === 'idle' && !hooks.length && continued.activity !== 'idle';
-        if (ended || stopped || hooks.some((hook) => terminalActivity(hook) === 'idle')) {
+        if (told && !parentHooks) said.push(told);
+        const stopped = told === 'idle' && !parentHooks && continued.activity !== 'idle';
+        if (ended || stopped || (parentHooks && said.includes('idle'))) {
+          continued.childWaits.clear();
           if (!ended) await turnWritten(terminal);
           await settleTerminal(terminal);
           terminalTurnEnded(terminal);
@@ -2138,7 +2253,7 @@ export function createProxyServer(options: ServerOptions) {
       return;
     }
     if (command.type === 'run.cancel') {
-      cancel(run, phrase(options.claude ? 'service:stopped.userNative' : 'service:stopped.user'));
+      stopTurn(run, phrase(options.claude ? 'service:stopped.userNative' : 'service:stopped.user'));
       return;
     }
     if (options.claude) {
@@ -2474,10 +2589,24 @@ export function createProxyServer(options: ServerOptions) {
         store.unregister(command.deviceId ?? deviceOf(peer).id, command.path);
         announceProjects();
         return undefined;
+      case 'project.order':
+        store.orderProjects(command.deviceId ?? deviceOf(peer).id, command.paths);
+        announceProjects();
+        return undefined;
       case 'project.rename':
         store.renameProject(command.deviceId ?? deviceOf(peer).id, command.path, command.name);
         announceProjects();
         return undefined;
+      case 'device.rename': {
+        if (command.deviceId === serverDevice.id)
+          throw new DomainError('server_device', phrase('service:device.serverName'));
+        const known = knownDevices();
+        const device = known.find((item) => item.id === command.deviceId);
+        if (!device) throw new DomainError('not_found', phrase('service:device.notKnown'));
+        store.renameDevice(device, command.name, known);
+        renamedDevice(device.id);
+        return undefined;
+      }
       // The memory a run or a terminal starts with changes from its next start.
       case 'project.memory.link':
         store.linkMemory(command.deviceId ?? deviceOf(peer).id, command.path, command.to);
@@ -2536,7 +2665,10 @@ export function createProxyServer(options: ServerOptions) {
     }
     // Native status reads leave the stored history available, including to other windows.
     const readingHistory =
-      command.type === 'session.subscribe' || command.type === 'session.history';
+      command.type === 'session.subscribe' ||
+      command.type === 'session.history' ||
+      command.type === 'subagent.list' ||
+      command.type === 'subagent.history';
     if (
       mutations.has(command.sessionId) &&
       !(readingHistory && mutations.get(command.sessionId) === 'status')
@@ -2562,6 +2694,19 @@ export function createProxyServer(options: ServerOptions) {
       case 'terminal.open':
         await openTerminal(peer, command, session);
         return command.sessionId;
+      case 'subagent.list':
+      case 'subagent.history': {
+        if (!options.claude)
+          throw new DomainError('subagent_unavailable', phrase('service:session.agentUnavailable'));
+        send(
+          peer,
+          await subagents.read(
+            command,
+            nativeDirectory(store.directory, session.nativeRoot ?? session.id),
+          ),
+        );
+        return session.id;
+      }
       case 'session.subscribe': {
         // History a client kept goes on from its last event only while that event is still the one stored.
         const reset =
@@ -2593,13 +2738,13 @@ export function createProxyServer(options: ServerOptions) {
             });
         }
         peer.history ??= new HistoryDelivery((message) => send(peer, message));
-        await peer.history.deliver(command.requestId, command.sessionId, messages);
+        await peer.history.deliver(command.requestId, command.sessionId, messages.map(nameOut));
         return command.sessionId;
       }
       case 'session.history':
         peer.history ??= new HistoryDelivery((message) => send(peer, message));
         await peer.history.deliver(command.requestId, command.sessionId, [
-          {
+          nameOut({
             type: 'session.snapshot',
             ...store.history(
               command.sessionId,
@@ -2608,7 +2753,7 @@ export function createProxyServer(options: ServerOptions) {
               command.beforeSequence,
               command.afterSequence,
             ),
-          },
+          }),
         ]);
         return command.sessionId;
       case 'run.cancel':
@@ -2661,6 +2806,12 @@ export function createProxyServer(options: ServerOptions) {
       case 'run.continue':
         submit(peer, command, session);
         break;
+      case 'message.withdraw': {
+        const input = runs.get(command.sessionId)?.input;
+        if (!(await input?.withdraw(command.messageId)))
+          throw new DomainError('message_taken', phrase('service:run.messageTaken'));
+        break;
+      }
     }
     return command.sessionId;
   }
@@ -3058,19 +3209,19 @@ export function createProxyServer(options: ServerOptions) {
       title = stored.title;
       if (stored.device && stored.device.id !== serverDevice.id) {
         ownDeviceId = stored.device.id;
-        ownDeviceName = stored.device.name;
+        ownDeviceName = nameOf(stored.device);
         ownProjectPath = stored.projectPath;
       }
     } catch {}
 
-    const names = deviceHosts([...seats.values()].map((seat) => seat.place));
+    const hostOf = (id: string) => store.deviceNames().get(id)?.host ?? 'device';
     if (raw.action === 'list' && !raw.on) {
       return {
         outcome: 'listed',
         filtered: false,
         devices: [...seats.values()].map((seat) => ({
-          host: names.get(seat.device) ?? 'device',
-          deviceName: seat.place.name,
+          host: hostOf(seat.device),
+          deviceName: nameOf(seat.place),
           ready: !!seat.door?.ready,
           services: seatBg(seat),
         })),
@@ -3083,7 +3234,7 @@ export function createProxyServer(options: ServerOptions) {
 
     let deviceId = ownDeviceId;
     if (bare !== 'device') {
-      const found = [...names].find(([, hostName]) => hostName === bare)?.[0];
+      const found = seatNamed(bare);
       if (!found) return { outcome: 'unknown', host: raw.on };
       deviceId = found;
     } else if (!ownDeviceId) {
@@ -3091,9 +3242,9 @@ export function createProxyServer(options: ServerOptions) {
     }
 
     const seat = seats.get(deviceId!);
-    const hostName = seat ? (names.get(seat.device) ?? bare) : bare;
+    const hostName = seat ? hostOf(seat.device) : bare;
     const computer = seat
-      ? `${hostName} "${seat.place.name}"`
+      ? `${hostName} "${nameOf(seat.place)}"`
       : ownDeviceName
         ? `"${ownDeviceName}"`
         : (raw.on ?? 'device');
@@ -3107,7 +3258,7 @@ export function createProxyServer(options: ServerOptions) {
         devices: [
           {
             host: hostName,
-            deviceName: seat.place.name,
+            deviceName: nameOf(seat.place),
             ready: !!seat.door?.ready,
             services: seatBg(seat),
           },
@@ -3381,13 +3532,12 @@ export function createProxyServer(options: ServerOptions) {
     const bare = (host ?? 'device').replace(/-(?:pwsh|bash|zsh)$/, '');
     let id = own;
     if (bare !== 'device') {
-      const names = deviceHosts([...seats.values()].map((seat) => seat.place));
-      id = [...names].find(([, name]) => name === bare)?.[0];
+      id = seatNamed(bare);
       if (!id) return { outcome: 'unknown' };
     } else if (!own) return { outcome: 'own' };
     const seat = seats.get(id!);
     if (!seat || !seat.door) return { outcome: 'offline', ...(host ? { name: host } : {}) };
-    const name = seat.place.name;
+    const name = nameOf(seat.place);
     const peer = [...seat.peers].findLast((other) => other.forwardConsent && peers.has(other));
     if (!peer) return { outcome: 'unasked', name };
     if (
@@ -3533,6 +3683,7 @@ export function createProxyServer(options: ServerOptions) {
     seat.away = undefined;
     seat.place = place;
     seat.peers.add(peer);
+    if (store.seeDevice(place)) renamedDevice(device);
     markBgDeviceOnline(device);
     return seat;
   }

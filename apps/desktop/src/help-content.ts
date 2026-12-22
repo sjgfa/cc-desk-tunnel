@@ -58,6 +58,7 @@ export type Doing =
   | 'newSession'
   | 'schedules'
   | 'files'
+  | 'filesPath'
   | 'bg'
   | 'browser'
   | 'browserSites'
@@ -103,6 +104,7 @@ export type Figure =
   | 'sync'
   | 'export'
   | 'folders'
+  | 'file-path'
   | 'tasks'
   | 'notify'
   | 'forward'
@@ -311,9 +313,12 @@ const shapes: ArticleShape[] = [
       },
       {
         kind: 'heading',
-        id: 'tasks',
-        since: '0.3.22',
+        id: 'subagents',
+        since: '0.3.32',
+        news: true,
       },
+      { kind: 'p', key: 'subagentsUsage', since: '0.3.32' },
+      { kind: 'heading', id: 'tasks', since: '0.3.22' },
       {
         kind: 'p',
         key: 'p2',
@@ -441,6 +446,28 @@ const shapes: ArticleShape[] = [
         since: '0.3.22',
       },
       {
+        kind: 'list',
+        key: 'list3',
+        since: '0.3.31',
+        news: true,
+      },
+      {
+        kind: 'figure',
+        name: 'file-path',
+        key: 'pathFigure',
+        since: '0.3.31',
+      },
+      {
+        kind: 'actions',
+        key: 'pathActions',
+        since: '0.3.31',
+        targets: [
+          {
+            doing: 'filesPath',
+          },
+        ],
+      },
+      {
         kind: 'prompts',
         key: 'prompts1',
       },
@@ -512,6 +539,8 @@ const shapes: ArticleShape[] = [
         key: 'prompts1',
         since: '0.3.19',
       },
+      { kind: 'heading', id: 'names', since: '0.3.31', news: true },
+      { kind: 'list', key: 'namesList', since: '0.3.31' },
     ],
     related: ['remote-ops', 'always-online', 'browser'],
   },
@@ -629,6 +658,8 @@ const shapes: ArticleShape[] = [
       { kind: 'figure', name: 'browser-sites', key: 'fig2' },
       { kind: 'list', key: 'list2' },
       { kind: 'actions', key: 'actions1', targets: [{ doing: 'browserSites' }] },
+      { kind: 'heading', id: 'certificates', since: '0.3.31', news: true },
+      { kind: 'list', key: 'certificatesList', since: '0.3.31' },
       { kind: 'heading', id: 'import' },
       { kind: 'steps', key: 'steps2', targets: [{ doing: 'browserSites' }, null, null] },
       { kind: 'callout', key: 'note1', tone: 'note' },

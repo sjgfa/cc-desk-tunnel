@@ -4,11 +4,11 @@
 
 ## 本体与外层
 
-本项目按固定版本从官方 npm 安装 `@anthropic-ai/claude-code`（当前 2.1.346）。不改写 CLI、替换内部工具或注入代码；自动与手动审批均交给原生处理。
+本项目按固定版本从官方 npm 安装 `@anthropic-ai/claude-code`（当前 2.1.354）。不改写 CLI、替换内部工具或注入代码；自动与手动审批均交给原生处理。
 
-外层采用官方 Agent SDK 0.3.346，指定 `pathToClaudeCodeExecutable`，经官方双向 stream-json / stdio 控制接口传递用户输入、公开事件、审批与取消。SDK 自身使用真实 `CLAUDE_CODE_ENTRYPOINT=sdk-ts`、版本标记与 `--permission-prompt-tool stdio`；这是原生 stdio 请求 / 回复入口，不是 MCP 工具。没有伪装成交互式终端，也没有覆盖官方标记。
+外层采用官方 Agent SDK 0.3.354，指定 `pathToClaudeCodeExecutable`，经官方双向 stream-json / stdio 控制接口传递用户输入、公开事件、审批与取消。SDK 自身使用真实 `CLAUDE_CODE_ENTRYPOINT=sdk-ts`、版本标记与 `--permission-prompt-tool stdio`；这是原生 stdio 请求 / 回复入口，不是 MCP 工具。没有伪装成交互式终端，也没有覆盖官方标记。
 
-给 CLI 的设置和设备上的 MCP 服务器都经命令行（`--settings`、`--mcp-config`）交给它，显式设 `settingsDelivery` 与 `mcpServersDelivery` 为 `argv`。SDK 0.3.346 默认把 MCP 服务器经 stdin 交给 CLI，设置将来也会默认改走 stdin，而这要求 CLI 2.1.326 / 2.1.327 及以后；用户在“自定义 Claude Code 版本”里装的更旧版本收到这种方式会起不来（2.1.321 实测：带 MCP 的会话报 “too old to read MCP servers over stdin” 后结束）。命令行上的内容同机的其他系统用户可以读到：服务端自己放进去的设置不含凭据（API key 经环境变量交给 CLI，见 [API key](#api-key)），MCP 部分只有回环地址、项目路径和会话 ID；提供方配置文件（`CLAUDE_SETTINGS_PATH`）里写的东西会原样上命令行，与之前相同。
+给 CLI 的设置和设备上的 MCP 服务器都经命令行（`--settings`、`--mcp-config`）交给它，显式设 `settingsDelivery` 与 `mcpServersDelivery` 为 `argv`。SDK 0.3.354 默认把 MCP 服务器经 stdin 交给 CLI，设置将来也会默认改走 stdin，而这要求 CLI 2.1.326 / 2.1.327 及以后；用户在“自定义 Claude Code 版本”里装的更旧版本收到这种方式会起不来（2.1.321 实测：带 MCP 的会话报 “too old to read MCP servers over stdin” 后结束）。命令行上的内容同机的其他系统用户可以读到：服务端自己放进去的设置不含凭据（API key 经环境变量交给 CLI，见 [API key](#api-key)），MCP 部分只有回环地址、项目路径和会话 ID；提供方配置文件（`CLAUDE_SETTINGS_PATH`）里写的东西会原样上命令行，与之前相同。
 
 模型列表来自 CLI 初始化，桌面端不维护型号名单。CLI 按账号和提供方使用官方动态目录或内置目录；SDK 的 `supportedModels()` 返回初始化快照。空闲时“刷新模型列表”启动新的 CLI 读取状态。动态目录可带来新型号，内置目录和能力支持仍随 CLI 版本更新。
 
@@ -54,7 +54,7 @@ Claude Code 原生存储是模型会话上下文的唯一权威，包含原生�
 - SSH 配置里一台设备的每种 shell 一个主机名，另有 `device`。`device` 原样执行一条命令行（Windows 上由 cmd.exe 解析），scp / sftp 也用它；`device-pwsh`、`device-bash`（Windows 上的 Git Bash）、`device-zsh` 等是同一台设备加上一条固定的 `RemoteCommand`，把标准输入整段当作那种 shell 的脚本执行，UTF-8、保留退出码。提示词让 Claude 按脚本所用的 shell 把它用 here-document 送给对应的主机，脚本不经过任何一层命令行，不需要转义或编码，也没有长度限制；偏好的 shell 只是提示词里的一句话，两种都能用。就绪探测走设备一定有的那种 shell。PowerShell 自带的 `-Command -` 与 `-File -` 逐行处理标准输入，跨行的块会丢失，所以 `device-pwsh` 先读完整段再执行；Git Bash 前先把命令共用的无窗口控制台切到 UTF-8，脚本调用的 cmd、ping 等 Windows 程序才不按系统代码页（中文系统是 GBK）输出。
 - 每台设备另有一个固定的入口 `devices/<device-id>/`：端口和配置路径在设备在线及宽限期内不变，密钥随客户端每次启动更换，断线重连沿用；会话的 SSH 配置指向它，所以重连对正在运行的 CLI 没有任何可见变化，设备不在时新发起的命令在入口处等待（最长一分钟）。
 - 临时 SSH config / key 在 `connections/<connection-id>/`；断连回收这个目录，不碰 `native/` 下的工作目录、CLI 原生 transcript 或记忆。每个会话另有固定的 `session-ssh/<session-id>/`：`config` 先 `Include` 设备入口的配置，其余主机再读用户和系统自己的 ssh 配置（`ssh -F` 会替换掉它们）；`bin/` 里的 `ssh`、`scp`、`sftp` 只是带上 `-F config` 调用系统的同名程序，服务端把这个目录放在会话 CLI 的 PATH 最前面。于是 Claude 照常写 `ssh device-pwsh`，连其他主机也和普通 `ssh` 一样；提示词里不出现任何路径，重连和换连接都不改变它，模型侧的提示缓存保持有效。
-- 用户其他在线的电脑也在会话的 SSH 配置里：服务端在设备上线、下线或改名时重写 `devices/hosts` 与 `devices/list`，每台一组主机名 `device-<名字>` 及其各 shell 的 `device-<名字>-pwsh` 等，指向那台的固定入口；名字取设备名里的字母数字，取不出、或与 `device` 及其 shell、其他设备重名时，用设备 ID 的前六位区分。会话的 `bin/devices` 列出它们和各自的主机名，并标出哪台是本会话的电脑。提示词只多一句固定的话：`device` 总指本会话的电脑，用户说到其他电脑时用 `devices` 查，在那里只做用户要求的事，改动前先确认；设备的变化不进提示词，也就不影响提示缓存。这不是新的权限：服务端上的 Claude 本来就能读到各设备入口的配置，这样只是让它按用户的意思找得到、用得规范；审批照常由 Claude Code 自己做，访问其他电脑的命令在审批卡片上就是 `ssh device-<名字>…`。
+- 用户其他在线的电脑也在会话的 SSH 配置里：服务端在设备上线、下线或改名时重写 `devices/hosts` 与 `devices/list`，每台一组主机名 `device-<名字>` 及其各 shell 的 `device-<名字>-pwsh` 等，指向那台的固定入口；名字取设备第一次连上时主机名里的字母数字，取不出、或与 `device` 及其 shell、已有的其他设备重名时，用设备 ID 的前六位区分。主机名定下后记在服务端，之后设备换主机名、用户给它起名都不变，对话里写过的 `device-<名字>:路径` 一直有效。会话的 `bin/devices` 列出它们、用户起的名字和设备自己的主机名，以及各自的主机名，并标出哪台是本会话的电脑；`services`、`forward` 的 `--on` 也认用户起的名字和主机名。提示词只多一句固定的话：`device` 总指本会话的电脑，用户说到其他电脑时用 `devices` 查，在那里只做用户要求的事，改动前先确认；设备的变化不进提示词，也就不影响提示缓存。这不是新的权限：服务端上的 Claude 本来就能读到各设备入口的配置，这样只是让它按用户的意思找得到、用得规范；审批照常由 Claude Code 自己做，访问其他电脑的命令在审批卡片上就是 `ssh device-<名字>…`。
 
 代理 `PROXY_DATA_DIR/sessions.sqlite` 只是 GUI 事件、项目绑定、审批偏好与索引的展示镜像；Windows 只有有界会话内容缓存与草稿，打开会话按页拉取，不重放所有 token。镜像里一段输出只存一条；输出途中的片段只转发给正在看的窗口，不落盘。不应把“界面历史存在”当作“原生上下文存在”。
 

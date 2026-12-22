@@ -45,6 +45,8 @@ export class ClaudeStream {
   // Model requests seen since the counter was last cleared; the service waits for as many call-log records.
   requests = 0;
   result: { failed: boolean; text: string } | null = null;
+  // The user stopped the turn under way: the CLI ends it as an error, which is no failure of the run.
+  stopping = false;
   blocks = new Map<number, string>();
   requestedPermissionMode?: PermissionMode;
   requestedEffort?: Effort | null;
@@ -80,6 +82,11 @@ export class ClaudeStream {
   }
   accept(value: unknown) {
     const message = jsonObject.parse(value);
+    // Child output belongs to the CLI's subagent transcript. Preserve the parent-side
+    // approval lifecycle: canUseTool creates the call here even for a child's permission prompt.
+    const child = !!(message.parent_tool_use_id || message.agent_id);
+    if (child && ['assistant', 'stream_event', 'tool_progress'].includes(String(message.type)))
+      return;
     if (message.type === 'system') {
       if (
         (message.subtype === 'init' || message.subtype === 'status') &&
@@ -269,9 +276,13 @@ export class ClaudeStream {
         if (value.type !== 'tool_result') continue;
         const toolId = z.string().parse(value.tool_use_id);
         const tool = this.tools.get(toolId);
+        if (child && !tool) continue;
         if (tool) tool.finished = true;
-        const output =
-          typeof value.content === 'string' ? value.content : JSON.stringify(value.content);
+        const output = child
+          ? ''
+          : typeof value.content === 'string'
+            ? value.content
+            : JSON.stringify(value.content);
         const exitCode: number | null = null;
         const status: 'completed' | 'failed' | 'denied' | 'cancelled' = tool?.denied
           ? 'denied'
@@ -288,8 +299,10 @@ export class ClaudeStream {
       this.thinkingStreamed = false;
       this.requested = false;
       this.messageId = randomUUID();
+      const stopped = this.stopping;
+      this.stopping = false;
       this.result = {
-        failed: message.is_error === true || message.subtype !== 'success',
+        failed: !stopped && (message.is_error === true || message.subtype !== 'success'),
         text: String(
           message.result ?? (Array.isArray(message.errors) ? message.errors.join('\n') : ''),
         ),

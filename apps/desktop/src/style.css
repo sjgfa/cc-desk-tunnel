@@ -925,6 +925,43 @@ dialog:has(.release-notes) {
 .project-group > h2:hover {
   background: var(--hover);
 }
+.project-group {
+  position: relative;
+}
+/* Keep the margins of the heading and last child inside the drop target.
+   Otherwise the insertion line can land in a gap that won't accept a drop. */
+.project-group[data-project-index] {
+  display: flow-root;
+}
+.project-group.dragging > h2 {
+  opacity: 0.45;
+}
+/* A layer of its own, or Chrome's picture of it shows the row behind in the rounded corners. */
+.project-toggle.drag-image {
+  padding: 0 10px;
+  border-radius: var(--radius-s);
+  background: var(--raised);
+  transform: translate(0, 0);
+}
+/* Where a dragged project lands: a line between projects, with a dot at its start. */
+.project-group.drop-before::before,
+.project-group.drop-after::after {
+  position: absolute;
+  right: 4px;
+  left: 4px;
+  height: 6px;
+  background:
+    radial-gradient(circle at 3px 3px, var(--accent) 3px, transparent 3.5px),
+    linear-gradient(var(--accent), var(--accent)) 0 2px / 100% 2px no-repeat;
+  content: '';
+  pointer-events: none;
+}
+.project-group.drop-before::before {
+  top: -4px;
+}
+.project-group.drop-after::after {
+  bottom: -4px;
+}
 .project-toggle {
   display: flex;
   flex: 1;
@@ -1462,6 +1499,10 @@ dialog:has(.release-notes) {
   flex-shrink: 0;
   white-space: nowrap;
 }
+/* A group of controls too wide to share the line gives way too: its buttons wrap, so the words keep room. */
+.setting-row > .setting-actions {
+  flex-shrink: 1;
+}
 .setting-row small,
 .settings-list small {
   font-weight: 400;
@@ -1855,10 +1896,12 @@ kbd {
   background: var(--selection);
   color: var(--selection-text);
 }
+::highlight(subagent-matches),
 ::highlight(conversation-matches) {
   background: var(--match);
   color: var(--match-text);
 }
+::highlight(subagent-current),
 ::highlight(conversation-current) {
   background: var(--match-current);
   color: var(--match-text);
@@ -2127,7 +2170,8 @@ dialog:has(.picture-view) {
   border-radius: var(--radius-s);
   padding: 12px 16px;
 }
-.user .message-content p {
+.user .message-content p,
+.message-content .plain-reply {
   white-space: pre-wrap;
   margin: 0;
 }
@@ -2348,6 +2392,31 @@ details[open] > summary > .fold-chevron {
 }
 .message-delivery.unsettled {
   color: var(--muted);
+}
+/* Sent while Claude works and not taken yet: below the conversation, lighter, as Claude Code greys the ones it queued.
+   Taken, it joins the conversation as any message. */
+.pending-messages {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  margin: 4px 0 14px 12%;
+}
+.message.user.pending {
+  margin: 0;
+}
+.message.user.pending .message-content {
+  color: var(--faint);
+}
+/* Its buttons come up with the pointer over the messages, as under any message; the lighter colour and the hint in
+   the input box say meanwhile that they wait. Where there is no pointer they stay in sight. */
+.pending-messages:hover .pending-footer > *,
+.pending-messages:focus-within .pending-footer > * {
+  opacity: 1;
+}
+.pending-footer .message-action:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 /* A question put in while the run went on is a word in passing: a smaller bubble. */
 .message.user.joined .message-content {
@@ -3081,6 +3150,22 @@ details[open] > summary > .fold-chevron {
 }
 .composer-context .chip {
   min-width: 0;
+}
+/* How the session is open: blue in this app, amber in a terminal. */
+.composer-context .surface-chip {
+  flex-shrink: 0;
+  font-weight: 600;
+}
+.surface-chip.sdk {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.surface-chip.cli {
+  background: var(--warn-soft);
+  color: var(--warn-text);
+}
+.surface-chip .running-dot {
+  background: var(--ok);
 }
 .composer-context .bg-session-chip {
   gap: 5px;
